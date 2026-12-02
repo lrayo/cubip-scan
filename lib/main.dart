@@ -11,6 +11,7 @@ import 'auth/app_auth_session.dart';
 import 'auth/permissions.dart';
 import 'catalog/catalog_api.dart';
 import 'config/app_config.dart';
+import 'inventory/pending_receipt.dart';
 import 'inventory/receipt_api.dart';
 import 'screens/app_gate.dart';
 import 'sink/http_reads_sink.dart';
@@ -98,6 +99,7 @@ Future<AppController> createProductionController() async {
       tokenRefresher: auth.refreshAccessToken,
     ),
     demoReceipts: FakeInventoryReceiptRepository(),
+    pendingReceiptsStore: FilePendingReceiptStore(File('${dir.path}/pending_receipts.json')),
     permissionsRepository: HttpPermissionsRepository(
       config: config,
       tokenProvider: auth.accessToken,

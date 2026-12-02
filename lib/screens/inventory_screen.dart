@@ -803,6 +803,7 @@ class _ReceiptCard extends StatelessWidget {
     final canSubmit = location != null &&
         product != null &&
         count > 0 &&
+        !controller.hasFailedLookupEpcs &&
         !controller.submittingReceipt;
 
     return Container(
@@ -916,6 +917,87 @@ class _ReceiptCard extends StatelessWidget {
               label: Text('Registrar ingreso en cuadrante ($count)'),
             ),
           ),
+          if (controller.hasFailedLookupEpcs) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const Key('epc-lookup-error-banner'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0x33FF8A80),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFFF8A80), width: 0.6),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      controller.lookupError ??
+                          'No se pudo verificar una o más etiquetas. Reintenta la consulta antes de registrar.',
+                      style: const TextStyle(color: Color(0xFFFF8A80), fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('retry-epc-lookup'),
+                    onPressed: controller.retryFailedLookups,
+                    child: const Text('Reintentar'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (controller.pendingReceipts.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const Key('pending-receipts-card'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0x22FFA726),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.orangeAccent, width: 0.6),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Ingresos pendientes de confirmar (${controller.pendingReceipts.length})',
+                    style: const TextStyle(
+                      color: Colors.orangeAccent,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                    ),
+                  ),
+                  for (final pending in controller.pendingReceipts) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      '${pending.quantity} unid. · ${pending.productSku} en ${pending.locationCode}'
+                      '${pending.lastError != null ? ' — ${pending.lastError}' : ''}',
+                      style: const TextStyle(fontSize: 12, color: CubipColors.paper),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        OutlinedButton(
+                          key: Key('retry-pending-${pending.idempotencyKey}'),
+                          onPressed: controller.submittingReceipt
+                              ? null
+                              : () => controller.retryPendingReceipt(pending.idempotencyKey),
+                          child: const Text('Reintentar'),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          key: Key('discard-pending-${pending.idempotencyKey}'),
+                          onPressed: controller.submittingReceipt
+                              ? null
+                              : () => controller.discardPendingReceipt(pending.idempotencyKey),
+                          child: const Text('Descartar'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
           if (controller.receiptMessage != null) ...[
             const SizedBox(height: 6),
             Text(
