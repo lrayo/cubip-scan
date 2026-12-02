@@ -137,7 +137,8 @@ class AppController extends ChangeNotifier {
   int? _manualReceiptQuantity;
   final Map<String, EpcAssignment> knownEpcs = {};
   final Set<String> unregisteredEpcs = {};
-  final Set<String> pendingLookupEpcs = {};
+  final Map<String, int> _pendingLookupCounts = {};
+  Set<String> get pendingLookupEpcs => _pendingLookupCounts.keys.toSet();
   final Set<String> failedLookupEpcs = {};
   String? lookupError;
   List<PendingReceipt> pendingReceipts = const [];
@@ -178,8 +179,8 @@ class AppController extends ChangeNotifier {
 
   int get totalPendingCount => pendingCount + pendingReceipts.length;
 
-  bool get hasPendingLookupEpcs =>
-      store.entries.any((e) => pendingLookupEpcs.contains(e.epc.toUpperCase()));
+  bool get hasPendingLookupEpcs => store.entries
+      .any((e) => _pendingLookupCounts.containsKey(e.epc.toUpperCase()));
 
   bool get hasFailedLookupEpcs =>
       store.entries.any((e) => failedLookupEpcs.contains(e.epc.toUpperCase()));
@@ -320,7 +321,6 @@ class AppController extends ChangeNotifier {
     _manualReceiptQuantity = null;
     knownEpcs.clear();
     unregisteredEpcs.clear();
-    pendingLookupEpcs.clear();
     failedLookupEpcs.clear();
     lookupError = null;
     pendingReceipts = const [];
@@ -727,9 +727,33 @@ class AppController extends ChangeNotifier {
       readerCode: _currentReaderCode,
       createdAt: DateTime.now().toUtc(),
     );
-    if (!demoMode && pending.userId.isNotEmpty) {
-      await _pendingReceiptsStore.save(pending);
-      await _loadPendingReceipts();
+    if (!demoMode) {
+      if (pending.userId.isEmpty) {
+        receiptError =
+            'No se pudo identificar la sesión. Inicia sesión de nuevo antes de registrar.';
+        submittingReceipt = false;
+        notifyListeners();
+        return false;
+      }
+      try {
+        await _pendingReceiptsStore.save(pending);
+        final saved = await _pendingReceiptsStore.listForUser(pending.userId);
+        if (!saved.any((item) => item.idempotencyKey == pending.idempotencyKey)) {
+          throw StateError('El ingreso pendiente no quedó guardado.');
+        }
+        await _loadPendingReceipts();
+      } catch (_) {
+        try {
+          await _loadPendingReceipts();
+        } catch (_) {
+          // The request remains blocked; the next user retry will re-check storage.
+        }
+        receiptError =
+            'No se pudo guardar el ingreso pendiente en este dispositivo. No se envió; inténtalo de nuevo.';
+        submittingReceipt = false;
+        notifyListeners();
+        return false;
+      }
     }
     return _submitPendingReceipt(pending, alreadyLocked: true);
   }
@@ -823,7 +847,7 @@ class AppController extends ChangeNotifier {
   Future<void> _inspectScannedEpc(String rawEpc) async {
     final epc = rawEpc.trim().toUpperCase();
     if (epc.isEmpty) return;
-    pendingLookupEpcs.add(epc);
+    _pendingLookupCounts.update(epc, (count) => count + 1, ifAbsent: () => 1);
     notifyListeners();
     final Map<String, EpcAssignment> found;
     try {
@@ -833,14 +857,14 @@ class AppController extends ChangeNotifier {
       if (err.isTenantMismatch) {
         tenantMismatchError = err.message;
       }
-      pendingLookupEpcs.remove(epc);
+      _finishEpcLookup(epc);
       failedLookupEpcs.add(epc);
       unregisteredEpcs.remove(epc);
       lookupError = err.message;
       notifyListeners();
       return;
     }
-    pendingLookupEpcs.remove(epc);
+    _finishEpcLookup(epc);
     failedLookupEpcs.remove(epc);
     if (failedLookupEpcs.isEmpty) {
       lookupError = null;
@@ -895,6 +919,15 @@ class AppController extends ChangeNotifier {
       _pendingMoveIdempotencyKey = const Uuid().v4();
     }
     notifyListeners();
+  }
+
+  void _finishEpcLookup(String epc) {
+    final count = _pendingLookupCounts[epc];
+    if (count == null || count <= 1) {
+      _pendingLookupCounts.remove(epc);
+    } else {
+      _pendingLookupCounts[epc] = count - 1;
+    }
   }
 
   void useKnownTagLocation() {
@@ -1181,8 +1214,7 @@ class AppController extends ChangeNotifier {
     lastKnownAssignment = null;
     lastUnregisteredEpc = null;
     unregisteredEpcs.clear();
-    pendingLookupEpcs.clear();
-    pendingLookupEpcs.clear();
+    // Keep active lookups until their requests finish, even if inventory clears.
     failedLookupEpcs.clear();
     lookupError = null;
     receiptMessage = null;
@@ -1193,7 +1225,6 @@ class AppController extends ChangeNotifier {
   void removeTag(String epc) {
     final upper = epc.toUpperCase();
     unregisteredEpcs.remove(upper);
-    pendingLookupEpcs.remove(upper);
     failedLookupEpcs.remove(upper);
     if (failedLookupEpcs.isEmpty) {
       lookupError = null;
@@ -1277,8 +1308,6 @@ class AppController extends ChangeNotifier {
           unawaited(_client.stopInventory());
         }
         if (!demoMode) {
-          final norm = read.epc.trim().toUpperCase();
-          if (norm.isNotEmpty) pendingLookupEpcs.add(norm);
           unawaited(_inspectScannedEpc(read.epc));
         }
         notifyListeners();
@@ -1293,8 +1322,6 @@ class AppController extends ChangeNotifier {
         unawaited(_client.stopInventory());
       }
       if (!demoMode) {
-        final norm = read.epc.trim().toUpperCase();
-        if (norm.isNotEmpty) pendingLookupEpcs.add(norm);
         unawaited(_inspectScannedEpc(read.epc));
       }
       notifyListeners();

@@ -374,6 +374,83 @@ void main() {
     expect(repo.recorded.length, 1);
   });
 
+  test('un lookup duplicado no habilita Registrar mientras otro lookup del EPC sigue en vuelo', () async {
+    final rfid = _StreamRfidClient();
+    final firstLookup = Completer<Map<String, EpcAssignment>>();
+    final secondLookup = Completer<Map<String, EpcAssignment>>();
+    final repo = _TwoLookupReceiptRepo([firstLookup, secondLookup]);
+    final controller = AppController(
+      auth: MemoryAuthSession(loggedIn: true, demo: false, userId: 'op-1'),
+      platformClient: rfid,
+      demoClient: rfid,
+      receipts: repo,
+    );
+    addTearDown(controller.dispose);
+    controller.selectWarehouse(wh);
+    controller.selectLocation(loc);
+    controller.selectProduct(prod);
+    controller.setReceiptCountMode(ReceiptCountMode.multiple);
+    controller.inventoryRunning = true;
+
+    TagRead read() => TagRead(
+          epc: 'E280888800000002',
+          rssi: -41,
+          antenna: 1,
+          timestamp: DateTime.utc(2026, 12, 2),
+        );
+    rfid.emit(read());
+    rfid.emit(read());
+    await Future<void>.delayed(Duration.zero);
+    expect(repo.lookupCount, 2);
+    expect(controller.hasPendingLookupEpcs, isTrue);
+
+    firstLookup.complete(const {});
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.hasPendingLookupEpcs, isTrue);
+    expect(await controller.registerScannedReceipt(), isFalse);
+    expect(repo.recorded, isEmpty);
+
+    secondLookup.complete(const {});
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(controller.hasPendingLookupEpcs, isFalse);
+    expect(await controller.registerScannedReceipt(), isTrue);
+    expect(repo.recorded, hasLength(1));
+  });
+
+  test('si falla guardar el PendingReceipt no envía y permite reintentar', () async {
+    final store = _FailingPendingReceiptStore();
+    final repo = FakeInventoryReceiptRepository();
+    final controller = AppController(
+      auth: MemoryAuthSession(loggedIn: true, demo: false, userId: 'op-1'),
+      platformClient: DemoRfidClient(),
+      demoClient: DemoRfidClient(),
+      receipts: repo,
+      pendingReceiptsStore: store,
+    );
+    addTearDown(controller.dispose);
+    controller.selectWarehouse(wh);
+    controller.selectLocation(loc);
+    controller.selectProduct(prod);
+    controller.store.add(TagRead(
+      epc: 'E280888800000003',
+      rssi: -41,
+      antenna: 1,
+      timestamp: DateTime.utc(2026, 12, 2),
+    ));
+
+    expect(await controller.registerScannedReceipt(), isFalse);
+    expect(repo.recorded, isEmpty);
+    expect(controller.pendingReceipts, isEmpty);
+    expect(controller.submittingReceipt, isFalse);
+    expect(controller.receiptError, contains('No se pudo guardar'));
+
+    store.failSave = false;
+    expect(await controller.registerScannedReceipt(), isTrue);
+    expect(store.savedKeys, hasLength(1));
+    expect(repo.recorded.single['idempotency_key'],
+        store.savedKeys.single);
+  });
+
   test('FilePendingReceiptStore persiste en disco, recarga tras reinicio y aísla por usuario', () async {
     final dir = await Directory.systemTemp.createTemp('cubip_pending_test_');
     addTearDown(() => dir.delete(recursive: true));
@@ -417,4 +494,37 @@ class _SlowLookupReceiptRepo extends FakeInventoryReceiptRepository {
 
   @override
   Future<Map<String, EpcAssignment>> lookupEpcs(List<String> epcs) => _gate.future;
+}
+
+class _TwoLookupReceiptRepo extends FakeInventoryReceiptRepository {
+  _TwoLookupReceiptRepo(this._gates);
+  final List<Completer<Map<String, EpcAssignment>>> _gates;
+  int lookupCount = 0;
+
+  @override
+  Future<Map<String, EpcAssignment>> lookupEpcs(List<String> epcs) =>
+      _gates[lookupCount++].future;
+}
+
+class _FailingPendingReceiptStore implements PendingReceiptStore {
+  bool failSave = true;
+  final List<PendingReceipt> saved = [];
+  final List<String> savedKeys = [];
+
+  @override
+  Future<List<PendingReceipt>> listForUser(String userId) async =>
+      saved.where((item) => item.userId == userId).toList();
+
+  @override
+  Future<void> save(PendingReceipt receipt) async {
+    if (failSave) throw const FileSystemException('disk full');
+    saved.removeWhere((item) => item.idempotencyKey == receipt.idempotencyKey);
+    saved.add(receipt);
+    savedKeys.add(receipt.idempotencyKey);
+  }
+
+  @override
+  Future<void> remove(String idempotencyKey) async {
+    saved.removeWhere((item) => item.idempotencyKey == idempotencyKey);
+  }
 }
