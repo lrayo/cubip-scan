@@ -148,10 +148,11 @@ class FilePendingReceiptStore implements PendingReceiptStore {
     }
   }
 
-  Future<void> _persist() async {
+  Future<void> _persist(Map<String, PendingReceipt> items) async {
     await file.parent.create(recursive: true);
     await file.writeAsString(
-      jsonEncode([for (final item in _items.values) item.toJson()]),
+      jsonEncode([for (final item in items.values) item.toJson()]),
+      flush: true,
     );
   }
 
@@ -167,15 +168,19 @@ class FilePendingReceiptStore implements PendingReceiptStore {
   @override
   Future<void> save(PendingReceipt receipt) async {
     await _ensureLoaded();
+    final nextItems = Map<String, PendingReceipt>.of(_items)
+      ..[receipt.idempotencyKey] = receipt;
+    await _persist(nextItems);
     _items[receipt.idempotencyKey] = receipt;
-    await _persist();
   }
 
   @override
   Future<void> remove(String idempotencyKey) async {
     await _ensureLoaded();
-    if (_items.remove(idempotencyKey) != null) {
-      await _persist();
-    }
+    if (!_items.containsKey(idempotencyKey)) return;
+    final nextItems = Map<String, PendingReceipt>.of(_items)
+      ..remove(idempotencyKey);
+    await _persist(nextItems);
+    _items.remove(idempotencyKey);
   }
 }

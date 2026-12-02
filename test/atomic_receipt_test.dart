@@ -451,6 +451,55 @@ void main() {
         store.savedKeys.single);
   });
 
+  test('FilePendingReceiptStore no permite POST sin persistir la clave y conserva la misma clave al reintentar', () async {
+    final dir = await Directory.systemTemp.createTemp('cubip_pending_write_retry_');
+    addTearDown(() => dir.delete(recursive: true));
+    final blocker = File('${dir.path}/blocked-parent');
+    await blocker.writeAsString('file blocks directory creation');
+    final pendingFile = File('${blocker.path}/pending_receipts.json');
+    final store = _RecordingFilePendingReceiptStore(pendingFile);
+    final repo = _DiskCheckingReceiptRepo(pendingFile);
+    final controller = AppController(
+      auth: MemoryAuthSession(loggedIn: true, demo: false, userId: 'op-1'),
+      platformClient: DemoRfidClient(),
+      demoClient: DemoRfidClient(),
+      receipts: repo,
+      pendingReceiptsStore: store,
+    );
+    addTearDown(controller.dispose);
+    controller.selectWarehouse(wh);
+    controller.selectLocation(loc);
+    controller.selectProduct(prod);
+    controller.store.add(TagRead(
+      epc: 'E280888800000004',
+      rssi: -41,
+      antenna: 1,
+      timestamp: DateTime.utc(2026, 12, 2),
+    ));
+
+    expect(await controller.registerScannedReceipt(), isFalse);
+    expect(controller.receiptError, contains('No se pudo guardar'));
+    expect(controller.submittingReceipt, isFalse);
+    expect(repo.recorded, isEmpty);
+
+    // El destino sigue fallando: una entrada retenida en memoria no autoriza el POST.
+    final retryWhileBlocked = await controller.registerScannedReceipt();
+    expect(retryWhileBlocked, isFalse);
+    expect(repo.recorded, isEmpty);
+    expect(store.attemptedKeys, hasLength(2));
+    expect(store.attemptedKeys[0], store.attemptedKeys[1]);
+
+    // Restablece el destino: el siguiente intento debe guardar esa misma clave antes del POST.
+    await blocker.delete();
+    await Directory(blocker.path).create();
+    expect(await controller.registerScannedReceipt(), isTrue);
+    expect(store.attemptedKeys, hasLength(3));
+    expect(store.attemptedKeys[0], store.attemptedKeys[2]);
+    expect(repo.recorded, hasLength(1));
+    expect(repo.postedKeys, [store.attemptedKeys.first]);
+    expect(repo.postedWithoutDurableKey, isFalse);
+  });
+
   test('FilePendingReceiptStore persiste en disco, recarga tras reinicio y aísla por usuario', () async {
     final dir = await Directory.systemTemp.createTemp('cubip_pending_test_');
     addTearDown(() => dir.delete(recursive: true));
@@ -526,5 +575,55 @@ class _FailingPendingReceiptStore implements PendingReceiptStore {
   @override
   Future<void> remove(String idempotencyKey) async {
     saved.removeWhere((item) => item.idempotencyKey == idempotencyKey);
+  }
+}
+
+class _RecordingFilePendingReceiptStore extends FilePendingReceiptStore {
+  _RecordingFilePendingReceiptStore(super.file);
+  final List<String> attemptedKeys = [];
+
+  @override
+  Future<void> save(PendingReceipt receipt) {
+    attemptedKeys.add(receipt.idempotencyKey);
+    return super.save(receipt);
+  }
+}
+
+class _DiskCheckingReceiptRepo extends FakeInventoryReceiptRepository {
+  _DiskCheckingReceiptRepo(this.file);
+  final File file;
+  final List<String?> postedKeys = [];
+  bool postedWithoutDurableKey = false;
+
+  @override
+  Future<ReceiptResult> recordReceipt({
+    required String warehouseId,
+    required String targetLocationId,
+    required String productId,
+    required int quantity,
+    required List<String> epcs,
+    String? idempotencyKey,
+    String? readerCode,
+    String? notes,
+  }) async {
+    postedKeys.add(idempotencyKey);
+    if (await file.exists()) {
+      final rows = jsonDecode(await file.readAsString()) as List;
+      postedWithoutDurableKey = !rows.any(
+        (row) => row is Map && row['idempotency_key'] == idempotencyKey,
+      );
+    } else {
+      postedWithoutDurableKey = true;
+    }
+    return super.recordReceipt(
+      warehouseId: warehouseId,
+      targetLocationId: targetLocationId,
+      productId: productId,
+      quantity: quantity,
+      epcs: epcs,
+      idempotencyKey: idempotencyKey,
+      readerCode: readerCode,
+      notes: notes,
+    );
   }
 }

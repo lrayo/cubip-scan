@@ -142,6 +142,7 @@ class AppController extends ChangeNotifier {
   final Set<String> failedLookupEpcs = {};
   String? lookupError;
   List<PendingReceipt> pendingReceipts = const [];
+  PendingReceipt? _receiptPersistenceRetry;
   String? _pendingMoveIdempotencyKey;
   EpcAssignment? lastKnownAssignment;
   String? lastUnregisteredEpc;
@@ -324,6 +325,7 @@ class AppController extends ChangeNotifier {
     failedLookupEpcs.clear();
     lookupError = null;
     pendingReceipts = const [];
+    _receiptPersistenceRetry = null;
     _pendingMoveIdempotencyKey = null;
     lastKnownAssignment = null;
     lastUnregisteredEpc = null;
@@ -619,7 +621,11 @@ class AppController extends ChangeNotifier {
     required List<String> epcs,
   }) {
     final targetEpcs = [for (final e in epcs) e.trim().toUpperCase()]..sort();
-    for (final item in pendingReceipts) {
+    final candidates = [
+      ...pendingReceipts,
+      ?_receiptPersistenceRetry,
+    ];
+    for (final item in candidates) {
       if (item.userId != userId ||
           item.warehouseId != warehouseId ||
           item.locationId != locationId ||
@@ -709,11 +715,7 @@ class AppController extends ChangeNotifier {
             epcs: epcs,
           )
         : null;
-    if (existing != null) {
-      return _submitPendingReceipt(existing, alreadyLocked: true);
-    }
-
-    final pending = PendingReceipt(
+    final pending = existing ?? PendingReceipt(
       idempotencyKey: const Uuid().v4(),
       userId: currentUid,
       warehouseId: warehouse.id,
@@ -727,34 +729,6 @@ class AppController extends ChangeNotifier {
       readerCode: _currentReaderCode,
       createdAt: DateTime.now().toUtc(),
     );
-    if (!demoMode) {
-      if (pending.userId.isEmpty) {
-        receiptError =
-            'No se pudo identificar la sesión. Inicia sesión de nuevo antes de registrar.';
-        submittingReceipt = false;
-        notifyListeners();
-        return false;
-      }
-      try {
-        await _pendingReceiptsStore.save(pending);
-        final saved = await _pendingReceiptsStore.listForUser(pending.userId);
-        if (!saved.any((item) => item.idempotencyKey == pending.idempotencyKey)) {
-          throw StateError('El ingreso pendiente no quedó guardado.');
-        }
-        await _loadPendingReceipts();
-      } catch (_) {
-        try {
-          await _loadPendingReceipts();
-        } catch (_) {
-          // The request remains blocked; the next user retry will re-check storage.
-        }
-        receiptError =
-            'No se pudo guardar el ingreso pendiente en este dispositivo. No se envió; inténtalo de nuevo.';
-        submittingReceipt = false;
-        notifyListeners();
-        return false;
-      }
-    }
     return _submitPendingReceipt(pending, alreadyLocked: true);
   }
 
@@ -782,6 +756,38 @@ class AppController extends ChangeNotifier {
     receiptError = null;
     receiptMessage = null;
     notifyListeners();
+    if (!demoMode && pending.userId.isEmpty) {
+      receiptError =
+          'No se pudo identificar la sesión. Inicia sesión de nuevo antes de registrar.';
+      submittingReceipt = false;
+      notifyListeners();
+      return false;
+    }
+    if (!demoMode) {
+      try {
+        await _pendingReceiptsStore.save(pending);
+        final saved = await _pendingReceiptsStore.listForUser(pending.userId);
+        if (!saved.any((item) => item.idempotencyKey == pending.idempotencyKey)) {
+          throw StateError('El ingreso pendiente no quedó guardado.');
+        }
+        await _loadPendingReceipts();
+        if (_receiptPersistenceRetry?.idempotencyKey == pending.idempotencyKey) {
+          _receiptPersistenceRetry = null;
+        }
+      } catch (_) {
+        _receiptPersistenceRetry = pending;
+        try {
+          await _loadPendingReceipts();
+        } catch (_) {
+          // The next attempt will write the retained operation before sending.
+        }
+        receiptError =
+            'No se pudo guardar el ingreso pendiente en este dispositivo. No se envió; inténtalo de nuevo.';
+        submittingReceipt = false;
+        notifyListeners();
+        return false;
+      }
+    }
     try {
       final result = await _activeReceipts.recordReceipt(
         warehouseId: pending.warehouseId,
