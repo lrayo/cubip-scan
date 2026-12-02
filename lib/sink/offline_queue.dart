@@ -93,22 +93,40 @@ class MemoryOfflineQueue implements OfflineQueue {
   }
 }
 
+/// Cola persistente por usuario (`sub`).
+/// Política en logout (P8): las lecturas con `userId` se conservan en disco
+/// aisladas por `sub` hasta que ese mismo usuario vuelva a iniciar sesión (o se
+/// desinstale la app). Las entradas huérfanas sin `userId` se purgan al cargar.
 class FileOfflineQueue implements OfflineQueue {
-  FileOfflineQueue(this.file, {MemoryOfflineQueue? memory})
-      : _memory = memory ?? MemoryOfflineQueue();
+  FileOfflineQueue(
+    this.file, {
+    MemoryOfflineQueue? memory,
+    this.purgeOrphansWithoutUser = true,
+  }) : _memory = memory ?? MemoryOfflineQueue();
 
   final File file;
   final MemoryOfflineQueue _memory;
+  final bool purgeOrphansWithoutUser;
 
   Future<void> load() async {
     if (!await file.exists()) return;
     try {
       final raw = jsonDecode(await file.readAsString());
       if (raw is! List) return;
+      var droppedOrphans = false;
       for (final item in raw) {
         if (item is Map) {
-          await _memory.enqueue(QueuedRead.fromJson(item));
+          final parsed = QueuedRead.fromJson(item);
+          if (purgeOrphansWithoutUser &&
+              (parsed.userId == null || parsed.userId!.trim().isEmpty)) {
+            droppedOrphans = true;
+            continue;
+          }
+          await _memory.enqueue(parsed);
         }
+      }
+      if (droppedOrphans) {
+        await _persist();
       }
     } catch (_) {
       // Archivo corrupto: ignorar para no bloquear el arranque.

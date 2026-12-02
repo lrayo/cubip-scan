@@ -271,4 +271,43 @@ void main() {
     expect(controller.canCreateProduct, isFalse);
     expect(controller.canReceiveInSelectedWarehouse, isFalse);
   });
+
+  test('canPublishReadsIn comprueba rfid:reads:write por bodega y logout borra caché de permisos en disco', () async {
+    final perms = UserPermissions(
+      userId: 'op-rw',
+      isTenantAdmin: false,
+      allWarehouses: false,
+      globalPermissions: const {},
+      warehousePermissions: const {
+        'wh-a': {'rfid:reads:write', 'inbound:receive'},
+        'wh-b': {'inbound:receive'},
+      },
+      fetchedAt: DateTime.utc(2026, 12, 2),
+    );
+    expect(perms.canPublishReadsIn('wh-a'), isTrue);
+    expect(perms.canPublishReadsIn('wh-b'), isFalse);
+
+    final dir = await Directory.systemTemp.createTemp('cubip_perms_cache_');
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = FilePermissionsCache(dir);
+    await cache.write('op-rw', perms);
+    expect(await cache.read('op-rw'), isNotNull);
+
+    final repo = HttpPermissionsRepository(
+      config: AppConfig(apiBaseUrl: 'https://api.cubip.app'),
+      tokenProvider: () async => 'tok',
+      cache: cache,
+    );
+    final controller = AppController(
+      auth: MemoryAuthSession(loggedIn: true, demo: false, userId: 'op-rw'),
+      platformClient: DemoRfidClient(),
+      demoClient: DemoRfidClient(),
+      permissionsRepository: repo,
+      initialPermissions: perms,
+    );
+    addTearDown(controller.dispose);
+
+    await controller.logout();
+    expect(await cache.read('op-rw'), isNull);
+  });
 }

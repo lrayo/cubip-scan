@@ -137,6 +137,7 @@ class AppController extends ChangeNotifier {
   int? _manualReceiptQuantity;
   final Map<String, EpcAssignment> knownEpcs = {};
   final Set<String> unregisteredEpcs = {};
+  final Set<String> pendingLookupEpcs = {};
   final Set<String> failedLookupEpcs = {};
   String? lookupError;
   List<PendingReceipt> pendingReceipts = const [];
@@ -176,6 +177,9 @@ class AppController extends ChangeNotifier {
   int get pendingCount => _activeSink.pendingCount;
 
   int get totalPendingCount => pendingCount + pendingReceipts.length;
+
+  bool get hasPendingLookupEpcs =>
+      store.entries.any((e) => pendingLookupEpcs.contains(e.epc.toUpperCase()));
 
   bool get hasFailedLookupEpcs =>
       store.entries.any((e) => failedLookupEpcs.contains(e.epc.toUpperCase()));
@@ -289,6 +293,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    final previousUserId = auth.userId;
     await stopInventory();
     await _client.disconnect();
     selectedWarehouse = null;
@@ -315,6 +320,7 @@ class AppController extends ChangeNotifier {
     _manualReceiptQuantity = null;
     knownEpcs.clear();
     unregisteredEpcs.clear();
+    pendingLookupEpcs.clear();
     failedLookupEpcs.clear();
     lookupError = null;
     pendingReceipts = const [];
@@ -330,6 +336,9 @@ class AppController extends ChangeNotifier {
     permissionsFromCache = false;
     permissionsError = null;
     scanMode = ScanScreenMode.receive;
+    if (previousUserId != null && previousUserId.isNotEmpty) {
+      await _permissionsRepo?.clearCache(previousUserId);
+    }
     await auth.logout();
     if (demoMode) {
       await setDemoMode(false);
@@ -601,7 +610,39 @@ class AppController extends ChangeNotifier {
     return RfidReadsDto.normalizeReaderId(raw);
   }
 
+  PendingReceipt? _findMatchingPendingReceipt({
+    required String userId,
+    required String warehouseId,
+    required String locationId,
+    required String productId,
+    required int quantity,
+    required List<String> epcs,
+  }) {
+    final targetEpcs = [for (final e in epcs) e.trim().toUpperCase()]..sort();
+    for (final item in pendingReceipts) {
+      if (item.userId != userId ||
+          item.warehouseId != warehouseId ||
+          item.locationId != locationId ||
+          item.productId != productId ||
+          item.quantity != quantity) {
+        continue;
+      }
+      final itemEpcs = [for (final e in item.epcs) e.trim().toUpperCase()]..sort();
+      if (itemEpcs.length != targetEpcs.length) continue;
+      var same = true;
+      for (var i = 0; i < targetEpcs.length; i++) {
+        if (itemEpcs[i] != targetEpcs[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return item;
+    }
+    return null;
+  }
+
   Future<bool> registerScannedReceipt({int? quantityOverride}) async {
+    if (submittingReceipt) return false;
     final warehouse = selectedWarehouse;
     final location = selectedLocation;
     final product = selectedProduct;
@@ -618,6 +659,12 @@ class AppController extends ChangeNotifier {
     }
     if (product == null) {
       receiptError = 'Elige o crea un artículo (ej. Caja) antes de registrar.';
+      notifyListeners();
+      return false;
+    }
+    if (hasPendingLookupEpcs) {
+      receiptError =
+          'Verificando etiquetas en el servidor… espera un momento antes de registrar.';
       notifyListeners();
       return false;
     }
@@ -646,9 +693,29 @@ class AppController extends ChangeNotifier {
       }
     }
 
+    submittingReceipt = true;
+    receiptError = null;
+    receiptMessage = null;
+    notifyListeners();
+
+    final currentUid = auth.userId ?? '';
+    final existing = !demoMode && currentUid.isNotEmpty
+        ? _findMatchingPendingReceipt(
+            userId: currentUid,
+            warehouseId: warehouse.id,
+            locationId: location.id,
+            productId: product.id,
+            quantity: qty,
+            epcs: epcs,
+          )
+        : null;
+    if (existing != null) {
+      return _submitPendingReceipt(existing, alreadyLocked: true);
+    }
+
     final pending = PendingReceipt(
       idempotencyKey: const Uuid().v4(),
-      userId: auth.userId ?? '',
+      userId: currentUid,
       warehouseId: warehouse.id,
       locationId: location.id,
       locationCode: location.code,
@@ -664,10 +731,11 @@ class AppController extends ChangeNotifier {
       await _pendingReceiptsStore.save(pending);
       await _loadPendingReceipts();
     }
-    return _submitPendingReceipt(pending);
+    return _submitPendingReceipt(pending, alreadyLocked: true);
   }
 
   Future<bool> retryPendingReceipt(String idempotencyKey) async {
+    if (submittingReceipt) return false;
     final match = pendingReceipts.where((p) => p.idempotencyKey == idempotencyKey);
     if (match.isEmpty) return false;
     return _submitPendingReceipt(match.first);
@@ -679,8 +747,14 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> _submitPendingReceipt(PendingReceipt pending) async {
-    submittingReceipt = true;
+  Future<bool> _submitPendingReceipt(
+    PendingReceipt pending, {
+    bool alreadyLocked = false,
+  }) async {
+    if (!alreadyLocked) {
+      if (submittingReceipt) return false;
+      submittingReceipt = true;
+    }
     receiptError = null;
     receiptMessage = null;
     notifyListeners();
@@ -749,6 +823,8 @@ class AppController extends ChangeNotifier {
   Future<void> _inspectScannedEpc(String rawEpc) async {
     final epc = rawEpc.trim().toUpperCase();
     if (epc.isEmpty) return;
+    pendingLookupEpcs.add(epc);
+    notifyListeners();
     final Map<String, EpcAssignment> found;
     try {
       found = await _activeReceipts.lookupEpcs([epc]);
@@ -757,12 +833,14 @@ class AppController extends ChangeNotifier {
       if (err.isTenantMismatch) {
         tenantMismatchError = err.message;
       }
+      pendingLookupEpcs.remove(epc);
       failedLookupEpcs.add(epc);
       unregisteredEpcs.remove(epc);
       lookupError = err.message;
       notifyListeners();
       return;
     }
+    pendingLookupEpcs.remove(epc);
     failedLookupEpcs.remove(epc);
     if (failedLookupEpcs.isEmpty) {
       lookupError = null;
@@ -1103,6 +1181,8 @@ class AppController extends ChangeNotifier {
     lastKnownAssignment = null;
     lastUnregisteredEpc = null;
     unregisteredEpcs.clear();
+    pendingLookupEpcs.clear();
+    pendingLookupEpcs.clear();
     failedLookupEpcs.clear();
     lookupError = null;
     receiptMessage = null;
@@ -1113,6 +1193,7 @@ class AppController extends ChangeNotifier {
   void removeTag(String epc) {
     final upper = epc.toUpperCase();
     unregisteredEpcs.remove(upper);
+    pendingLookupEpcs.remove(upper);
     failedLookupEpcs.remove(upper);
     if (failedLookupEpcs.isEmpty) {
       lookupError = null;
@@ -1196,6 +1277,8 @@ class AppController extends ChangeNotifier {
           unawaited(_client.stopInventory());
         }
         if (!demoMode) {
+          final norm = read.epc.trim().toUpperCase();
+          if (norm.isNotEmpty) pendingLookupEpcs.add(norm);
           unawaited(_inspectScannedEpc(read.epc));
         }
         notifyListeners();
@@ -1210,6 +1293,8 @@ class AppController extends ChangeNotifier {
         unawaited(_client.stopInventory());
       }
       if (!demoMode) {
+        final norm = read.epc.trim().toUpperCase();
+        if (norm.isNotEmpty) pendingLookupEpcs.add(norm);
         unawaited(_inspectScannedEpc(read.epc));
       }
       notifyListeners();

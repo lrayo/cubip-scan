@@ -265,4 +265,156 @@ void main() {
     expect(controller.knownEpcs['E2800009'], isNull);
     expect(controller.receiptError, contains('Sin conexión'));
   });
+
+  test('pulsar Registrar de nuevo tras timeout reutiliza la misma Idempotency-Key y evita doble envío', () async {
+    final seenKeys = <String>[];
+    final firstCompleter = Completer<http.Response>();
+    var call = 0;
+    final client = MockClient((req) async {
+      seenKeys.add(req.headers['Idempotency-Key'] ?? '');
+      call++;
+      if (call == 1) {
+        return firstCompleter.future;
+      }
+      return http.Response(
+        jsonEncode({
+          'receipt_id': 'rcpt-2',
+          'movement_id': 'mov-2',
+          'quantity': '1',
+          'epcs_assigned': 1,
+          'created_at': '2026-12-02T12:00:00Z',
+        }),
+        200,
+        headers: {'Idempotent-Replay': 'true'},
+      );
+    });
+
+    final controller = AppController(
+      auth: MemoryAuthSession(loggedIn: true, demo: false, userId: 'op-1'),
+      platformClient: DemoRfidClient(),
+      demoClient: DemoRfidClient(),
+      receipts: HttpInventoryReceiptRepository(
+        config: AppConfig(apiBaseUrl: 'https://api.cubip.app'),
+        tokenProvider: () async => 'tok-1',
+        client: client,
+      ),
+    );
+    addTearDown(controller.dispose);
+    controller.selectWarehouse(wh);
+    controller.selectLocation(loc);
+    controller.selectProduct(prod);
+    controller.store.add(
+      TagRead(
+        epc: 'E280117000000099',
+        rssi: -40,
+        antenna: 1,
+        timestamp: DateTime.utc(2026, 12, 2),
+      ),
+    );
+
+    // Doble pulsación simultánea: la segunda llamada retorna false sin disparar segundo HTTP
+    final f1 = controller.registerScannedReceipt();
+    final f2 = controller.registerScannedReceipt();
+    expect(await f2, isFalse);
+    await Future<void>.delayed(Duration.zero);
+    expect(call, 1);
+
+    // El primer intento vence por timeout → queda 1 pendiente
+    firstCompleter.completeError(TimeoutException('timed out'));
+    expect(await f1, isFalse);
+    expect(controller.pendingReceipts.length, 1);
+
+    // Usuario vuelve a pulsar el botón principal «Registrar»: reutiliza la misma clave y no crea segundo pendiente
+    final ok = await controller.registerScannedReceipt();
+    expect(ok, isTrue);
+    expect(seenKeys.length, 2);
+    expect(seenKeys[0], seenKeys[1]);
+    expect(controller.pendingReceipts, isEmpty);
+  });
+
+  test('bloquea registerScannedReceipt mientras lookupEpcs sigue en vuelo (ventana de carrera)', () async {
+    final rfid = _StreamRfidClient();
+    final lookupGate = Completer<Map<String, EpcAssignment>>();
+    final repo = _SlowLookupReceiptRepo(lookupGate);
+
+    final controller = AppController(
+      auth: MemoryAuthSession(loggedIn: true, demo: false, userId: 'op-1'),
+      platformClient: rfid,
+      demoClient: rfid,
+      receipts: repo,
+    );
+    addTearDown(controller.dispose);
+    controller.selectWarehouse(wh);
+    controller.selectLocation(loc);
+    controller.selectProduct(prod);
+    controller.inventoryRunning = true;
+
+    rfid.emit(
+      TagRead(
+        epc: 'E280888800000001',
+        rssi: -41,
+        antenna: 1,
+        timestamp: DateTime.utc(2026, 12, 2),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    // Mientras lookupEpcs está en vuelo, hasPendingLookupEpcs es true y no deja registrar
+    expect(controller.hasPendingLookupEpcs, isTrue);
+    final blocked = await controller.registerScannedReceipt();
+    expect(blocked, isFalse);
+    expect(repo.recorded, isEmpty);
+
+    // Cuando lookupEpcs termina como desconocida, ya permite registrar
+    lookupGate.complete(const {});
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(controller.hasPendingLookupEpcs, isFalse);
+    final ok = await controller.registerScannedReceipt();
+    expect(ok, isTrue);
+    expect(repo.recorded.length, 1);
+  });
+
+  test('FilePendingReceiptStore persiste en disco, recarga tras reinicio y aísla por usuario', () async {
+    final dir = await Directory.systemTemp.createTemp('cubip_pending_test_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/pending_receipts.json');
+
+    final store1 = FilePendingReceiptStore(file);
+    final itemA = PendingReceipt(
+      idempotencyKey: 'key-a-1',
+      userId: 'user-a',
+      warehouseId: 'wh-1',
+      locationId: 'loc-1',
+      locationCode: 'A01',
+      productId: 'prod-1',
+      productSku: 'CAJA',
+      productName: 'Caja',
+      quantity: 2,
+      epcs: const ['E2800001', 'E2800002'],
+      createdAt: DateTime.utc(2026, 12, 2, 12, 0),
+      lastError: 'Sin conexión',
+    );
+    await store1.save(itemA);
+
+    // Nueva instancia simulando reinicio de la app
+    final store2 = FilePendingReceiptStore(file);
+    final loadedA = await store2.listForUser('user-a');
+    expect(loadedA.length, 1);
+    expect(loadedA.single.idempotencyKey, 'key-a-1');
+    expect(loadedA.single.epcs, ['E2800001', 'E2800002']);
+    expect(loadedA.single.lastError, 'Sin conexión');
+    expect(await store2.listForUser('user-b'), isEmpty);
+
+    await store2.remove('key-a-1');
+    final store3 = FilePendingReceiptStore(file);
+    expect(await store3.listForUser('user-a'), isEmpty);
+  });
+}
+
+class _SlowLookupReceiptRepo extends FakeInventoryReceiptRepository {
+  _SlowLookupReceiptRepo(this._gate);
+  final Completer<Map<String, EpcAssignment>> _gate;
+
+  @override
+  Future<Map<String, EpcAssignment>> lookupEpcs(List<String> epcs) => _gate.future;
 }

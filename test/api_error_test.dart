@@ -4,7 +4,12 @@ import 'dart:io';
 
 import 'package:cubip_scan/catalog/catalog_api.dart';
 import 'package:cubip_scan/config/app_config.dart';
+import 'package:cubip_scan/models/tag_read.dart';
 import 'package:cubip_scan/net/api_error.dart';
+import 'package:cubip_scan/sink/http_reads_sink.dart';
+import 'package:cubip_scan/sink/offline_queue.dart';
+import 'package:cubip_scan/sink/queued_read.dart';
+import 'package:cubip_scan/sink/reads_api.dart';
 import 'package:cubip_scan/warehouse/warehouse.dart';
 import 'package:cubip_scan/warehouse/warehouse_api.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -169,6 +174,83 @@ void main() {
             .having((e) => e.kind, 'kind', ApiErrorKind.rejected)
             .having((e) => e.message, 'message', isNot(contains('FormatException'))),
       ),
+    );
+  });
+
+  test('HttpReadsSink: 401 -> refresh OK -> reintento 401 TENANT_GROUP_MISMATCH pausa con mensaje de empresa', () async {
+    var calls = 0;
+    final client = MockClient((_) async {
+      calls++;
+      if (calls == 1) {
+        return http.Response(jsonEncode({'status': 401, 'detail': 'expired'}), 401);
+      }
+      return http.Response(
+        jsonEncode({'status': 401, 'code': 'TENANT_GROUP_MISMATCH'}),
+        401,
+      );
+    });
+    final queue = MemoryOfflineQueue();
+    final sink = HttpReadsSink(
+      api: HttpReadsApi(config: AppConfig(apiBaseUrl: 'https://api.cubip.app'), client: client),
+      queue: queue,
+      tokenProvider: () async => 'tok-old',
+      tokenRefresher: () async => 'tok-new',
+      warehouseIdProvider: () => 'wh-1',
+      readerIdProvider: () => 'reader-1',
+      userIdProvider: () => 'user-a',
+    );
+    await sink.publish(
+      TagRead(epc: 'E2800001', rssi: -45, antenna: 1, timestamp: DateTime.utc(2026, 12, 2)),
+    );
+    expect(calls, 2);
+    expect(sink.isPaused, isTrue);
+    expect(sink.lastError, tenantGroupMismatchMessage);
+  });
+
+  test('HttpReadsSink rechaza encolar sin usuario y FileOfflineQueue purga lecturas huérfanas al cargar', () async {
+    final dir = await Directory.systemTemp.createTemp('cubip_queue_orphan_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/queue.json');
+    await file.writeAsString(
+      jsonEncode([
+        QueuedRead(
+          clientReadId: 'orphan-1',
+          epc: 'E2800001',
+          rssi: -40,
+          antenna: 1,
+          readAt: DateTime.utc(2026, 12, 2),
+          warehouseId: 'wh-1',
+        ).toJson(),
+        QueuedRead(
+          clientReadId: 'owned-1',
+          epc: 'E2800002',
+          rssi: -40,
+          antenna: 1,
+          readAt: DateTime.utc(2026, 12, 2),
+          warehouseId: 'wh-1',
+          userId: 'user-a',
+        ).toJson(),
+      ]),
+    );
+
+    final queue = FileOfflineQueue(file);
+    await queue.load();
+    expect(queue.length, 1);
+    expect((await queue.pending(userId: 'user-a')).single.clientReadId, 'owned-1');
+
+    final sinkNoUser = HttpReadsSink(
+      api: HttpReadsApi(config: AppConfig(apiBaseUrl: 'https://api.cubip.app')),
+      queue: MemoryOfflineQueue(),
+      tokenProvider: () async => 'tok',
+      warehouseIdProvider: () => 'wh-1',
+      readerIdProvider: () => 'reader-1',
+      userIdProvider: () => null,
+    );
+    await expectLater(
+      sinkNoUser.publish(
+        TagRead(epc: 'E2800003', rssi: -40, antenna: 1, timestamp: DateTime.utc(2026, 12, 2)),
+      ),
+      throwsStateError,
     );
   });
 }

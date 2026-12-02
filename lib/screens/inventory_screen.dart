@@ -13,6 +13,39 @@ class InventoryScreen extends StatelessWidget {
 
   final AppController controller;
 
+  Future<void> _handleLogout(BuildContext context) async {
+    final pending = controller.totalPendingCount;
+    if (pending <= 0) {
+      await controller.logout();
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: CubipColors.navyRaised,
+        title: const Text('Envíos pendientes'),
+        content: Text(
+          'Tienes $pending envío${pending == 1 ? '' : 's'} pendiente${pending == 1 ? '' : 's'}. '
+          'Se guardarán para tu usuario y solo se enviarán cuando vuelvas a iniciar sesión.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            key: const Key('confirm-logout-with-pending'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Cerrar sesión'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.logout();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -47,7 +80,7 @@ class InventoryScreen extends StatelessWidget {
                               const SizedBox(height: 8),
                               OutlinedButton(
                                 key: const Key('inventory-tenant-mismatch-logout'),
-                                onPressed: controller.logout,
+                                onPressed: () => _handleLogout(context),
                                 child: const Text('Cerrar sesión'),
                               ),
                             ],
@@ -803,6 +836,7 @@ class _ReceiptCard extends StatelessWidget {
     final canSubmit = location != null &&
         product != null &&
         count > 0 &&
+        !controller.hasPendingLookupEpcs &&
         !controller.hasFailedLookupEpcs &&
         !controller.submittingReceipt;
 

@@ -95,6 +95,10 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
     if (warehouseId == null || warehouseId.isEmpty) {
       throw StateError('Selecciona una bodega antes de enviar lecturas.');
     }
+    final ownerId = _userIdProvider?.call();
+    if (_userIdProvider != null && (ownerId == null || ownerId.isEmpty)) {
+      throw StateError('Inicia sesión antes de enviar lecturas.');
+    }
     final id = (read.clientReadId != null && read.clientReadId!.isNotEmpty)
         ? read.clientReadId!
         : _idGenerator();
@@ -104,7 +108,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
         warehouseId: warehouseId,
         clientReadId: id,
         locationId: _locationIdProvider(),
-        userId: _userIdProvider?.call(),
+        userId: ownerId,
       ),
     );
     notifyListeners();
@@ -194,6 +198,11 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
       _lastError = null;
       return _AuthRetry.sent;
     } on HttpReadsException catch (error) {
+      if (error.isTenantMismatch) {
+        _paused = true;
+        _lastError = tenantGroupMismatchMessage;
+        return _AuthRetry.handled;
+      }
       if (error.statusCode == 401) return _AuthRetry.paused;
       await _handleFailure(batch, error);
       return _AuthRetry.handled;

@@ -47,6 +47,7 @@ class UserPermissions {
         isTenantAdmin: true,
         allWarehouses: true,
         globalPermissions: const {
+          'rfid:reads:write',
           'inbound:receive',
           'inventory:manage',
           'catalog:manage',
@@ -54,6 +55,7 @@ class UserPermissions {
         },
         warehousePermissions: const {},
         unionPermissions: const {
+          'rfid:reads:write',
           'inbound:receive',
           'inventory:manage',
           'catalog:manage',
@@ -89,9 +91,7 @@ class UserPermissions {
 
   /// El AUDITOR no encola lecturas (US-CS-02 CA3).
   bool canPublishReadsIn(String? warehouseId) =>
-      hasWarehousePermission('inbound:receive', warehouseId) ||
-      hasWarehousePermission('inventory:manage', warehouseId) ||
-      hasWarehousePermission('operations:move', warehouseId);
+      hasWarehousePermission('rfid:reads:write', warehouseId);
 
   factory UserPermissions.fromIamMeJson(
     Map<Object?, Object?> json, {
@@ -194,6 +194,7 @@ class PermissionsLoadResult {
 abstract class PermissionsCache {
   Future<UserPermissions?> read(String userId);
   Future<void> write(String userId, UserPermissions permissions);
+  Future<void> delete(String userId);
 }
 
 class MemoryPermissionsCache implements PermissionsCache {
@@ -206,6 +207,11 @@ class MemoryPermissionsCache implements PermissionsCache {
   @override
   Future<void> write(String userId, UserPermissions permissions) async {
     _store[cacheKeyForUser(userId)] = permissions;
+  }
+
+  @override
+  Future<void> delete(String userId) async {
+    _store.remove(cacheKeyForUser(userId));
   }
 }
 
@@ -239,10 +245,19 @@ class FilePermissionsCache implements PermissionsCache {
     await directory.create(recursive: true);
     await _file(userId).writeAsString(jsonEncode(permissions.toCacheJson()));
   }
+
+  @override
+  Future<void> delete(String userId) async {
+    final file = _file(userId);
+    if (await file.exists()) {
+      await file.delete();
+    }
+  }
 }
 
 abstract class PermissionsRepository {
   Future<PermissionsLoadResult> load();
+  Future<void> clearCache(String userId) async {}
 }
 
 class FakePermissionsRepository implements PermissionsRepository {
@@ -256,6 +271,9 @@ class FakePermissionsRepository implements PermissionsRepository {
     if (error != null) throw error!;
     return PermissionsLoadResult(permissions: permissions, fromCache: false);
   }
+
+  @override
+  Future<void> clearCache(String userId) async {}
 }
 
 typedef PermissionsTokenProvider = Future<String?> Function();
@@ -287,6 +305,9 @@ class HttpPermissionsRepository implements PermissionsRepository {
   final PermissionsUserIdProvider? _userIdProvider;
   final http.Client _client;
   final Duration timeout;
+
+  @override
+  Future<void> clearCache(String userId) => _cache.delete(userId);
 
   Future<String?> _resolveUserId(String? token) async {
     final provided = await _userIdProvider?.call();
