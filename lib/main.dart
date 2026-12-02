@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth/app_auth_session.dart';
+import 'auth/permissions.dart';
 import 'catalog/catalog_api.dart';
 import 'config/app_config.dart';
 import 'inventory/receipt_api.dart';
@@ -97,6 +98,13 @@ Future<AppController> createProductionController() async {
       tokenRefresher: auth.refreshAccessToken,
     ),
     demoReceipts: FakeInventoryReceiptRepository(),
+    permissionsRepository: HttpPermissionsRepository(
+      config: config,
+      tokenProvider: auth.accessToken,
+      tokenRefresher: auth.refreshAccessToken,
+      userIdProvider: () async => auth.userId,
+      cache: FilePermissionsCache(Directory('${dir.path}/permissions')),
+    ),
   );
   controller.addListener(() {
     currentWarehouse = controller.selectedWarehouse;

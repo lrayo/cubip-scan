@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../auth/auth_session.dart';
+import '../auth/permissions.dart';
 import '../catalog/catalog_api.dart';
 import '../config/app_config.dart';
 import '../config/connection_probe.dart';
@@ -44,6 +45,8 @@ class AppController extends ChangeNotifier {
     InventoryReceiptRepository? demoReceipts,
     TrackingReadsSink? httpSink,
     TrackingReadsSink? demoSink,
+    PermissionsRepository? permissionsRepository,
+    UserPermissions? initialPermissions,
     ConnectionProbe? connectionProbe,
   })  : _platformClient = platformClient ?? PlatformRfidClient(),
         _demoClient = demoClient ?? DemoRfidClient(),
@@ -59,6 +62,8 @@ class AppController extends ChangeNotifier {
         _demoReceipts = demoReceipts ?? FakeInventoryReceiptRepository(),
         _httpSink = httpSink ?? FakeReadsSink(),
         _demoSink = demoSink ?? FakeReadsSink(),
+        _permissionsRepo = permissionsRepository,
+        permissions = initialPermissions ?? (permissionsRepository == null ? UserPermissions.allowAll() : null),
         _connectionProbe = connectionProbe ?? ConnectionProbe() {
     _bind(_client);
     _activeSink.listenable.addListener(_onSinkChanged);
@@ -79,6 +84,7 @@ class AppController extends ChangeNotifier {
   final InventoryReceiptRepository _demoReceipts;
   final TrackingReadsSink _httpSink;
   final TrackingReadsSink _demoSink;
+  final PermissionsRepository? _permissionsRepo;
   final ConnectionProbe _connectionProbe;
   final InventoryStore store = InventoryStore();
 
@@ -90,6 +96,10 @@ class AppController extends ChangeNotifier {
   int powerDbm = 26;
   String? statusMessage;
   String? tenantMismatchError;
+  UserPermissions? permissions;
+  bool permissionsLoading = false;
+  bool permissionsFromCache = false;
+  String? permissionsError;
   Warehouse? selectedWarehouse;
   List<Warehouse> warehouses = const [];
   bool warehousesLoading = false;
@@ -159,6 +169,64 @@ class AppController extends ChangeNotifier {
 
   String? get loginNotice => statusMessage ?? auth.sessionMessage;
 
+  bool get canReceiveInSelectedWarehouse {
+    if (demoMode) return true;
+    return permissions?.canReceiveIn(selectedWarehouse?.id) ?? false;
+  }
+
+  bool get canMoveInSelectedWarehouse {
+    if (demoMode) return true;
+    return permissions?.canMoveIn(selectedWarehouse?.id) ?? false;
+  }
+
+  bool get canCreateProduct {
+    if (demoMode) return true;
+    return permissions?.canCreateProduct() ?? false;
+  }
+
+  bool get canPublishReads {
+    if (demoMode) return true;
+    return permissions?.canPublishReadsIn(selectedWarehouse?.id) ?? false;
+  }
+
+  Future<void> loadPermissions() async {
+    if (demoMode) {
+      permissions = UserPermissions.allowAll();
+      permissionsError = null;
+      permissionsFromCache = false;
+      notifyListeners();
+      return;
+    }
+    final repo = _permissionsRepo;
+    if (repo == null) return;
+    permissionsLoading = true;
+    permissionsError = null;
+    notifyListeners();
+    try {
+      final result = await repo.load();
+      permissions = result.permissions;
+      permissionsFromCache = result.fromCache;
+      permissionsError = null;
+      if (!canReceiveInSelectedWarehouse) {
+        scanMode = ScanScreenMode.readOnly;
+      }
+    } catch (e) {
+      final err = ApiError.fromException(e, action: 'consultar tus permisos');
+      permissions = UserPermissions.readOnly(auth.userId ?? '');
+      permissionsFromCache = false;
+      scanMode = ScanScreenMode.readOnly;
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      } else {
+        permissionsError =
+            'No se pudieron cargar tus permisos. Quedaste en modo solo consulta.';
+      }
+    } finally {
+      permissionsLoading = false;
+      notifyListeners();
+    }
+  }
+
   int get sentCount => _activeSink.sentCount;
 
   String? get syncError => _activeSink.lastError;
@@ -170,6 +238,7 @@ class AppController extends ChangeNotifier {
       _rebindSink();
     }
     if (auth.isLoggedIn && !demoMode) {
+      await loadPermissions();
       unawaited(loadProducts());
       if (selectedWarehouse != null) {
         unawaited(loadLocations());
@@ -184,6 +253,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     try {
       await auth.login();
+      await loadPermissions();
       await loadWarehouses();
       unawaited(loadProducts());
       final sink = _httpSink;
@@ -236,6 +306,11 @@ class AppController extends ChangeNotifier {
     movingTag = false;
     statusMessage = null;
     tenantMismatchError = null;
+    permissions = _permissionsRepo == null ? UserPermissions.allowAll() : null;
+    permissionsLoading = false;
+    permissionsFromCache = false;
+    permissionsError = null;
+    scanMode = ScanScreenMode.receive;
     await auth.logout();
     if (demoMode) {
       await setDemoMode(false);
@@ -294,6 +369,9 @@ class AppController extends ChangeNotifier {
   void selectWarehouse(Warehouse warehouse) {
     selectedWarehouse = warehouse;
     selectedLocation = null;
+    if (!canReceiveInSelectedWarehouse) {
+      scanMode = ScanScreenMode.readOnly;
+    }
     unawaited(loadLocations());
     notifyListeners();
   }
@@ -625,7 +703,8 @@ class AppController extends ChangeNotifier {
           : 'producto asignado';
       receiptError =
           'La etiqueta $epc ya está registrada en ${location.code} ($sku). No se duplicará el ingreso.';
-    } else if (location != null &&
+    } else if (canMoveInSelectedWarehouse &&
+        location != null &&
         assignment.locationId != null &&
         assignment.locationId != location.id &&
         assignment.productId != null) {
@@ -995,7 +1074,9 @@ class AppController extends ChangeNotifier {
           return;
         }
         store.add(read);
-        unawaited(_activeSink.publish(read));
+        if (canPublishReads) {
+          unawaited(_activeSink.publish(read));
+        }
         if (receiptCountMode == ReceiptCountMode.uniquePerTag) {
           inventoryRunning = false;
           unawaited(_client.stopInventory());
@@ -1007,7 +1088,9 @@ class AppController extends ChangeNotifier {
         return;
       }
       store.add(read);
-      unawaited(_activeSink.publish(read));
+      if (canPublishReads) {
+        unawaited(_activeSink.publish(read));
+      }
       if (receiptCountMode == ReceiptCountMode.uniquePerTag) {
         inventoryRunning = false;
         unawaited(_client.stopInventory());

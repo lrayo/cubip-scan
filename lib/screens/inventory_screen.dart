@@ -32,6 +32,56 @@ class InventoryScreen extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (!controller.demoMode && controller.tenantMismatchError != null) ...[
+                      Card(
+                        key: const Key('inventory-tenant-mismatch'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                controller.tenantMismatchError!,
+                                style: const TextStyle(color: Color(0xFFFF8A80), height: 1.3),
+                              ),
+                              const SizedBox(height: 8),
+                              OutlinedButton(
+                                key: const Key('inventory-tenant-mismatch-logout'),
+                                onPressed: controller.logout,
+                                child: const Text('Cerrar sesión'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (!controller.demoMode && controller.permissionsError != null) ...[
+                      Card(
+                        key: const Key('permissions-error-banner'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  controller.permissionsError!,
+                                  style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+                                ),
+                              ),
+                              TextButton(
+                                key: const Key('retry-permissions'),
+                                onPressed: controller.permissionsLoading
+                                    ? null
+                                    : controller.loadPermissions,
+                                child: const Text('Reintentar'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     if (!controller.demoMode) ...[
                       Wrap(
                         spacing: 8,
@@ -40,18 +90,20 @@ class InventoryScreen extends StatelessWidget {
                             key: const Key('scan-mode-readonly'),
                             label: const Text('Solo lectura'),
                             visualDensity: VisualDensity.compact,
-                            selected: controller.scanMode == ScanScreenMode.readOnly,
+                            selected: controller.scanMode == ScanScreenMode.readOnly ||
+                                !controller.canReceiveInSelectedWarehouse,
                             onSelected: (_) =>
                                 controller.setScanMode(ScanScreenMode.readOnly),
                           ),
-                          ChoiceChip(
-                            key: const Key('scan-mode-receive'),
-                            label: const Text('Ingresar'),
-                            visualDensity: VisualDensity.compact,
-                            selected: controller.scanMode == ScanScreenMode.receive,
-                            onSelected: (_) =>
-                                controller.setScanMode(ScanScreenMode.receive),
-                          ),
+                          if (controller.canReceiveInSelectedWarehouse)
+                            ChoiceChip(
+                              key: const Key('scan-mode-receive'),
+                              label: const Text('Ingresar'),
+                              visualDensity: VisualDensity.compact,
+                              selected: controller.scanMode == ScanScreenMode.receive,
+                              onSelected: (_) =>
+                                  controller.setScanMode(ScanScreenMode.receive),
+                            ),
                         ],
                       ),
                       const SizedBox(height: 8),
@@ -66,15 +118,17 @@ class InventoryScreen extends StatelessWidget {
                           const Text('En curso', style: TextStyle(color: CubipColors.cyanSoft)),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    _SyncIndicator(
-                      pending: controller.pendingCount,
-                      sent: controller.sentCount,
-                      onClearPending: controller.pendingCount > 0
-                          ? controller.clearPendingReads
-                          : null,
-                    ),
-                    if (controller.scanMode == ScanScreenMode.readOnly) ...[
+                    if (controller.demoMode || controller.canPublishReads || controller.pendingCount > 0) ...[
+                      const SizedBox(height: 8),
+                      _SyncIndicator(
+                        pending: controller.pendingCount,
+                        sent: controller.sentCount,
+                        onClearPending: controller.pendingCount > 0
+                            ? controller.clearPendingReads
+                            : null,
+                      ),
+                    ],
+                    if (controller.scanMode == ScanScreenMode.readOnly || (!controller.demoMode && !controller.canReceiveInSelectedWarehouse)) ...[
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 6,
@@ -115,7 +169,8 @@ class InventoryScreen extends StatelessWidget {
                         ),
                       ],
                     ] else ...[
-                      if (controller.pendingMovePrompt != null &&
+                      if (controller.canMoveInSelectedWarehouse &&
+                          controller.pendingMovePrompt != null &&
                           controller.selectedLocation != null) ...[
                         const SizedBox(height: 8),
                         _MoveTagPromptCard(
@@ -777,7 +832,7 @@ class _ReceiptCard extends StatelessWidget {
               OutlinedButton(
                 key: const Key('choose-or-create-product'),
                 onPressed: () => _openProductPicker(context),
-                child: const Text('Elegir / Crear'),
+                child: Text(controller.canCreateProduct ? 'Elegir / Crear' : 'Elegir'),
               ),
             ],
           ),
@@ -975,11 +1030,13 @@ class _ProductPickerSheetState extends State<_ProductPickerSheet> {
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else if (filtered.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Text(
-                      'No hay artículos que coincidan. Puedes crearlo abajo.',
-                      style: TextStyle(color: CubipColors.muted, fontSize: 13),
+                      widget.controller.canCreateProduct
+                          ? 'No hay artículos que coincidan. Puedes crearlo abajo.'
+                          : 'No hay artículos que coincidan.',
+                      style: const TextStyle(color: CubipColors.muted, fontSize: 13),
                     ),
                   )
                 else
@@ -1006,50 +1063,52 @@ class _ProductPickerSheetState extends State<_ProductPickerSheet> {
                       },
                     ),
                   ),
-                const Divider(height: 24),
-                const Text(
-                  'Crear artículo rápido (si no existe)',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  key: const Key('quick-product-name'),
-                  controller: _nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Nombre (ej. Caja)',
-                    border: OutlineInputBorder(),
+                if (widget.controller.canCreateProduct) ...[
+                  const Divider(height: 24),
+                  const Text(
+                    'Crear artículo rápido (si no existe)',
+                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  onChanged: (value) {
-                    if (_skuCtrl.text.isEmpty) {
-                      setState(() {});
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  key: const Key('quick-product-sku'),
-                  controller: _skuCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'SKU (opcional)',
-                    hintText: _nameCtrl.text.trim().isEmpty
-                        ? 'CAJA'
-                        : normalizeQuickSku('', fallbackName: _nameCtrl.text),
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-                if (_localError != null) ...[
                   const SizedBox(height: 8),
-                  Text(_localError!, style: const TextStyle(color: Color(0xFFFF8A80))),
-                ],
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    key: const Key('quick-product-submit'),
-                    onPressed: _creating ? null : _create,
-                    child: Text(_creating ? 'Creando…' : 'Crear y seleccionar'),
+                  TextField(
+                    key: const Key('quick-product-name'),
+                    controller: _nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Nombre (ej. Caja)',
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) {
+                      if (_skuCtrl.text.isEmpty) {
+                        setState(() {});
+                      }
+                    },
                   ),
-                ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const Key('quick-product-sku'),
+                    controller: _skuCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'SKU (opcional)',
+                      hintText: _nameCtrl.text.trim().isEmpty
+                          ? 'CAJA'
+                          : normalizeQuickSku('', fallbackName: _nameCtrl.text),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  if (_localError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(_localError!, style: const TextStyle(color: Color(0xFFFF8A80))),
+                  ],
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      key: const Key('quick-product-submit'),
+                      onPressed: _creating ? null : _create,
+                      child: Text(_creating ? 'Creando…' : 'Crear y seleccionar'),
+                    ),
+                  ),
+                ],
               ],
             ),
           );
