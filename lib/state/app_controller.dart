@@ -11,6 +11,7 @@ import '../config/app_config.dart';
 import '../config/connection_probe.dart';
 import '../inventory/receipt_api.dart';
 import '../models/reader_device.dart';
+import '../net/api_error.dart';
 import '../models/tag_read.dart';
 import '../rfid/csv_export.dart';
 import '../rfid/demo_rfid_client.dart';
@@ -88,6 +89,7 @@ class AppController extends ChangeNotifier {
   bool demoMode = false;
   int powerDbm = 26;
   String? statusMessage;
+  String? tenantMismatchError;
   Warehouse? selectedWarehouse;
   List<Warehouse> warehouses = const [];
   bool warehousesLoading = false;
@@ -233,6 +235,7 @@ class AppController extends ChangeNotifier {
     pendingMovePrompt = null;
     movingTag = false;
     statusMessage = null;
+    tenantMismatchError = null;
     await auth.logout();
     if (demoMode) {
       await setDemoMode(false);
@@ -267,10 +270,12 @@ class AppController extends ChangeNotifier {
       warehousesError = error.message;
       warehousesCanRetry = error.canRetry;
       warehousesForbidden = error.isForbidden;
-      if (error.isForbidden || error.isSessionExpired) {
+      if (error.isForbidden || error.isSessionExpired || error.isTenantMismatch) {
         warehouses = const [];
       }
-      if (error.isSessionExpired) {
+      if (error.isTenantMismatch) {
+        tenantMismatchError = error.message;
+      } else if (error.isSessionExpired) {
         statusMessage = error.message;
       }
     } catch (_) {
@@ -332,7 +337,11 @@ class AppController extends ChangeNotifier {
         statusMessage = 'Sin conexión: se muestran las ubicaciones guardadas.';
       }
     } catch (e) {
-      statusMessage = 'No se pudieron cargar las ubicaciones.';
+      final err = ApiError.fromException(e, action: 'consultar ubicaciones');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      statusMessage = err.message;
     } finally {
       locationsLoading = false;
       notifyListeners();
@@ -403,7 +412,11 @@ class AppController extends ChangeNotifier {
       }
       receiptError = null;
     } catch (e) {
-      receiptError = '$e';
+      final err = ApiError.fromException(e, action: 'consultar el catálogo');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      receiptError = err.message;
     } finally {
       productsLoading = false;
       notifyListeners();
@@ -434,7 +447,11 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return created;
     } catch (e) {
-      receiptError = '$e';
+      final err = ApiError.fromException(e, action: 'crear artículos');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      receiptError = err.message;
       notifyListeners();
       return null;
     }
@@ -551,7 +568,11 @@ class AppController extends ChangeNotifier {
           'Ingreso registrado: $qty unid. de ${product.sku} en ${location.code}. Ya visible en el 3D.';
       return true;
     } catch (e) {
-      receiptError = '$e';
+      final err = ApiError.fromException(e, action: 'registrar ingresos en esta bodega');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      receiptError = err.message;
       return false;
     } finally {
       submittingReceipt = false;
@@ -688,7 +709,11 @@ class AppController extends ChangeNotifier {
           'Etiqueta movida de $fromLabel a ${location.code}. Ya visible en el 3D.';
       return true;
     } catch (e) {
-      receiptError = '$e';
+      final err = ApiError.fromException(e, action: 'mover etiquetas');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      receiptError = err.message;
       return false;
     } finally {
       movingTag = false;

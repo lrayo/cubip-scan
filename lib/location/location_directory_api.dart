@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../config/app_config.dart';
+import '../net/api_error.dart';
 import '../sink/reads_api.dart';
 import 'location.dart';
 
@@ -212,6 +214,17 @@ class HttpLocationRepository implements LocationRepository {
         fromCache: false,
         fetchedAt: cached.fetchedAt,
       );
+    } on ApiError catch (error) {
+      if (error.isTenantMismatch || error.isSessionExpired || error.isForbidden) rethrow;
+      final cached = await _cache.read(warehouseId);
+      if (cached != null) {
+        return LocationDirectoryResult(
+          locations: cached.locations,
+          fromCache: true,
+          fetchedAt: cached.fetchedAt,
+        );
+      }
+      rethrow;
     } catch (error) {
       final cached = await _cache.read(warehouseId);
       if (cached != null) {
@@ -246,6 +259,9 @@ class HttpLocationRepository implements LocationRepository {
         cursor: cursor,
       );
       final response = await _get(uri, token);
+      if (ApiError.isTenantGroupMismatchResponse(response)) {
+        throw ApiError.tenantMismatch();
+      }
       if (response.statusCode == 401 && !retriedAuth) {
         retriedAuth = true;
         final refreshed = await _tokenRefresher?.call();
@@ -279,7 +295,8 @@ class HttpLocationRepository implements LocationRepository {
         'Authorization': 'Bearer $token',
         'Accept': 'application/problem+json, application/json',
         'X-Correlation-ID': const Uuid().v4(),
+        AppConfig.clientVersionHeader: AppConfig.clientVersion,
       },
-    );
+    ).timeout(defaultApiTimeout);
   }
 }

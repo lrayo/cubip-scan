@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/tag_read.dart';
+import '../net/api_error.dart';
 import 'api_problem.dart';
 import 'offline_queue.dart';
 import 'queued_read.dart';
@@ -135,6 +136,12 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
           _lastError = null;
           notifyListeners();
         } on HttpReadsException catch (error) {
+          if (error.isTenantMismatch) {
+            _paused = true;
+            _lastError = tenantGroupMismatchMessage;
+            notifyListeners();
+            return;
+          }
           if (error.statusCode == 401) {
             final outcome = await _retryAfterRefresh(prepared, readerId);
             if (outcome == _AuthRetry.sent) {
@@ -297,8 +304,11 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
         return 'La ubicación no pertenece a esta bodega.';
       case 'WAREHOUSE_NOT_FOUND':
       case 'WAREHOUSE_ACCESS_DENIED':
-        return 'No se pudo enviar a esta bodega.';
+        return 'Tu rol no permite enviar lecturas en esta bodega.';
       default:
+        if (error.statusCode == 403) {
+          return 'Tu rol no permite enviar lecturas en esta bodega.';
+        }
         return 'No se pudieron enviar las lecturas.';
     }
   }

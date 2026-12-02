@@ -1,4 +1,5 @@
 // ignore_for_file: prefer_initializing_formals
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform, SocketException;
 
@@ -7,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../config/app_config.dart';
+import '../net/api_error.dart';
 import 'api_problem.dart';
 import 'queued_read.dart';
 import 'rfid_reads_dto.dart';
@@ -68,6 +70,7 @@ class HttpReadsApi implements ReadsApi {
           'Accept': 'application/problem+json, application/json',
           'X-Correlation-ID': correlation,
           'Idempotency-Key': idempotency,
+          AppConfig.clientVersionHeader: AppConfig.clientVersion,
         },
         body: jsonEncode(
           RfidReadsDto.batchToJson(
@@ -78,7 +81,9 @@ class HttpReadsApi implements ReadsApi {
             platform: platform,
           ),
         ),
-      );
+      ).timeout(defaultApiTimeout);
+    } on TimeoutException catch (error) {
+      throw HttpReadsException.network(error);
     } on SocketException catch (error) {
       throw HttpReadsException.network(error);
     } on http.ClientException catch (error) {
@@ -120,6 +125,8 @@ class HttpReadsException implements Exception {
   bool get isClientError => statusCode >= 400 && statusCode < 500 && statusCode != 429;
   bool get isReaderNotRegistered =>
       statusCode == 422 && (problem?.isReaderNotRegistered ?? false);
+  bool get isTenantMismatch =>
+      statusCode == 401 && ((problem?.code ?? '').toUpperCase() == 'TENANT_GROUP_MISMATCH');
 
   @override
   String toString() => problem?.detail ?? 'El envío de lecturas respondió $statusCode';

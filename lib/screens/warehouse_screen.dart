@@ -98,7 +98,32 @@ class _WarehouseScreenState extends State<WarehouseScreen> {
                     style: TextStyle(color: CubipColors.muted, fontSize: 13),
                   ),
                 ),
-              if (controller.warehousesError != null)
+              if (controller.tenantMismatchError != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: Card(
+                    key: const Key('tenant-mismatch-card'),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            controller.tenantMismatchError!,
+                            style: const TextStyle(color: Color(0xFFFF8A80), height: 1.4),
+                          ),
+                          const SizedBox(height: 10),
+                          OutlinedButton(
+                            key: const Key('tenant-mismatch-logout'),
+                            onPressed: () => _handleLogout(context, controller),
+                            child: const Text('Cerrar sesión'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              if (controller.tenantMismatchError == null && controller.warehousesError != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                   child: Text(

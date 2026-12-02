@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../auth/token_subject.dart';
 import '../config/app_config.dart';
+import '../net/api_error.dart';
 import '../sink/api_problem.dart';
 import '../sink/reads_api.dart';
 import 'warehouse.dart';
@@ -222,7 +224,7 @@ class HttpWarehouseRepository implements WarehouseRepository {
         fetchedAt: _clock().toUtc(),
       );
     } on WarehouseListException catch (error) {
-      if (error.isForbidden || error.isSessionExpired) {
+      if (error.isForbidden || error.isSessionExpired || error.isTenantMismatch) {
         rethrow;
       }
       return _fallbackToCache(error);
@@ -281,6 +283,14 @@ class HttpWarehouseRepository implements WarehouseRepository {
         cursor: cursor,
       );
       final response = await _get(uri, token);
+      if (ApiError.isTenantGroupMismatchResponse(response)) {
+        throw const WarehouseListException(
+          message: tenantGroupMismatchMessage,
+          statusCode: 401,
+          canRetry: false,
+          isTenantMismatch: true,
+        );
+      }
       if (response.statusCode == 401 && !retriedAuth) {
         retriedAuth = true;
         final refreshed = await _tokenRefresher?.call();
@@ -317,8 +327,9 @@ class HttpWarehouseRepository implements WarehouseRepository {
         'Authorization': 'Bearer $token',
         'Accept': 'application/problem+json, application/json',
         'X-Correlation-ID': const Uuid().v4(),
+        AppConfig.clientVersionHeader: AppConfig.clientVersion,
       },
-    );
+    ).timeout(defaultApiTimeout);
   }
 
   WarehouseListException _fromResponse(http.Response response) {
@@ -336,6 +347,14 @@ class HttpWarehouseRepository implements WarehouseRepository {
         statusCode: 403,
         canRetry: false,
         isForbidden: true,
+      );
+    }
+    if (error.isTenantMismatch) {
+      return const WarehouseListException(
+        message: tenantGroupMismatchMessage,
+        statusCode: 401,
+        canRetry: false,
+        isTenantMismatch: true,
       );
     }
     if (error.statusCode == 401) {
