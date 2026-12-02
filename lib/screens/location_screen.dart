@@ -4,6 +4,7 @@ import '../location/location.dart';
 import '../location/location_qr_parser.dart';
 import '../state/app_controller.dart';
 import '../theme/cubip_theme.dart';
+import 'qr_scanner_screen.dart';
 
 class LocationScreen extends StatefulWidget {
   const LocationScreen({super.key, required this.controller});
@@ -32,6 +33,28 @@ class _LocationScreenState extends State<LocationScreen> {
   void _selectAndClose(Location location) {
     widget.controller.selectLocation(location);
     Navigator.of(context).maybePop();
+  }
+
+  Future<void> _scanQrWithCamera() async {
+    final raw = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(
+        builder: (_) => const QrScannerScreen(),
+      ),
+    );
+    if (!mounted || raw == null || raw.isEmpty) return;
+    final match = findLocationByQr(raw, widget.controller.locations);
+    if (match != null) {
+      _selectAndClose(match);
+      return;
+    }
+    final code = extractLocationCodeFromQr(raw) ?? raw;
+    _prefix.text = code;
+    widget.controller.setLocationPrefix(code);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('QR leído ($code), pero no coincide con ningún cuadrante de esta bodega.'),
+      ),
+    );
   }
 
   @override
@@ -63,13 +86,20 @@ class _LocationScreenState extends State<LocationScreen> {
               ),
               const SizedBox(height: 16),
               FilledButton.icon(
+                key: const Key('scan-qr-camera'),
+                onPressed: _scanQrWithCamera,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Escanear QR del cuadrante'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
                 key: const Key('pin-location'),
                 onPressed: () {
                   Navigator.of(context).maybePop();
                   controller.startPinLocation();
                 },
-                icon: const Icon(Icons.qr_code_scanner),
-                label: const Text('Fijar ubicación'),
+                icon: const Icon(Icons.sensors),
+                label: const Text('Fijar por etiqueta RFID'),
               ),
               const SizedBox(height: 16),
               TextField(

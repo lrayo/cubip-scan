@@ -8,7 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth/app_auth_session.dart';
+import 'catalog/catalog_api.dart';
 import 'config/app_config.dart';
+import 'inventory/receipt_api.dart';
 import 'screens/app_gate.dart';
 import 'sink/http_reads_sink.dart';
 import 'sink/rfid_reads_dto.dart';
@@ -82,6 +84,18 @@ Future<AppController> createProductionController() async {
       cache: FileLocationDirectoryCache(Directory('${dir.path}/location-directory')),
     ),
     demoLocations: const FakeLocationRepository(),
+    catalog: HttpCatalogRepository(
+      config: config,
+      tokenProvider: auth.accessToken,
+      tokenRefresher: auth.refreshAccessToken,
+    ),
+    demoCatalog: FakeCatalogRepository(),
+    receipts: HttpInventoryReceiptRepository(
+      config: config,
+      tokenProvider: auth.accessToken,
+      tokenRefresher: auth.refreshAccessToken,
+    ),
+    demoReceipts: FakeInventoryReceiptRepository(),
   );
   controller.addListener(() {
     currentWarehouse = controller.selectedWarehouse;

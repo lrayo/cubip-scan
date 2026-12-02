@@ -71,6 +71,17 @@ class ConnectScreen extends StatelessWidget {
                     ),
                 ],
               ),
+              if (!controller.demoMode && !connected) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: const Key('connect-usb-kbd-button'),
+                  onPressed: controller.connection == ReaderConnectionState.connecting
+                      ? null
+                      : controller.connectUsbKeyboard,
+                  icon: const Icon(Icons.usb),
+                  label: const Text('Conectar lector USB (teclado)'),
+                ),
+              ],
               if (controller.statusMessage != null) ...[
                 const SizedBox(height: 12),
                 Text(
@@ -98,16 +109,24 @@ class ConnectScreen extends StatelessWidget {
               else
                 ...controller.devices.map((device) {
                   final selected = controller.selected?.id == device.id && connected;
+                  final isUsb = device.id.startsWith('usb-');
+                  final isUsbKbd = device.id.startsWith('usb-kbd:');
                   return Card(
                     key: Key('device-${device.id}'),
                     margin: const EdgeInsets.only(bottom: 10),
                     child: ListTile(
                       leading: Icon(
-                        Icons.rss_feed,
+                        isUsb ? Icons.usb : Icons.rss_feed,
                         color: selected ? CubipColors.cyanSoft : CubipColors.secondary,
                       ),
                       title: Text(device.name),
-                      subtitle: Text('Señal ${device.rssi} dBm'),
+                      subtitle: Text(
+                        isUsbKbd
+                            ? 'Conexión USB-OTG (modo teclado)'
+                            : isUsb
+                                ? 'Conexión USB-OTG'
+                                : 'Señal ${device.rssi} dBm',
+                      ),
                       trailing: selected
                           ? const Text('Conectado', style: TextStyle(color: CubipColors.cyanSoft))
                           : TextButton(

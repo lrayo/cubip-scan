@@ -68,6 +68,15 @@ class LoginScreen extends StatelessWidget {
                   style: TextStyle(color: CubipColors.muted, height: 1.4),
                   textAlign: TextAlign.center,
                 ),
+                const SizedBox(height: 8),
+                Text(
+                  'Servidor: ${controller.config.trimmedIssuer}',
+                  style: const TextStyle(
+                    color: CubipColors.muted,
+                    fontSize: 12,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
               ],
             ),
           ),

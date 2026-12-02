@@ -73,4 +73,6 @@ class InventoryStore {
   }
 
   void clear() => _byEpc.clear();
+
+  bool remove(String epc) => _byEpc.remove(epc) != null;
 }

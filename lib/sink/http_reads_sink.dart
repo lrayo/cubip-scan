@@ -204,6 +204,34 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
     await flush();
   }
 
+  /// Desbloquea lecturas retenidas por un error previo (p. ej. 404/422) y reintenta enviarlas.
+  Future<void> retryBlocked() async {
+    final pending = await _queue.pending();
+    for (final item in pending) {
+      item.blocked = false;
+      item.blockReason = null;
+      item.blockCode = null;
+      item.attempts = 0;
+      item.nextRetryAt = null;
+      await _queue.update(item);
+    }
+    _paused = false;
+    _lastError = null;
+    notifyListeners();
+    await flush();
+  }
+
+  /// Descarta las lecturas pendientes de la cola local sin enviarlas al servidor.
+  Future<void> clearPending() async {
+    final pending = await _queue.pending();
+    if (pending.isNotEmpty) {
+      await _queue.remove(pending.map((item) => item.clientReadId));
+    }
+    _paused = false;
+    _lastError = null;
+    notifyListeners();
+  }
+
   Future<List<QueuedRead>> _prepareBatch(List<QueuedRead> batch) async {
     final existingKey = batch
         .map((item) => item.idempotencyKey)
