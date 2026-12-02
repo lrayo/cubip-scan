@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cubip_rfid/cubip_rfid.dart';
 import 'package:flutter/services.dart';
@@ -6,11 +7,13 @@ import 'package:flutter/services.dart';
 import '../models/reader_device.dart';
 import '../models/tag_read.dart';
 import 'rfid_client.dart';
+import 'usb_keyboard_wedge.dart';
 
 class PlatformRfidClient implements RfidClient {
   PlatformRfidClient({CubipRfid? plugin, DateTime Function()? clock})
       : _plugin = plugin ?? CubipRfid(),
         _clock = clock ?? DateTime.now {
+    _wedge = UsbKeyboardWedge(onEpc: _onUsbKeyboardEpc);
     _eventSub = _plugin.events().listen(_onEvent, onError: (Object e) {
       _errors.add(e.toString());
     });
@@ -18,7 +21,10 @@ class PlatformRfidClient implements RfidClient {
 
   final CubipRfid _plugin;
   final DateTime Function() _clock;
+  late final UsbKeyboardWedge _wedge;
   StreamSubscription<Map<String, dynamic>>? _eventSub;
+  bool _usbKeyboardConnected = false;
+  bool _wedgeAttached = false;
 
   final _devices = StreamController<ReaderDevice>.broadcast();
   final _reads = StreamController<TagRead>.broadcast();
@@ -47,6 +53,10 @@ class PlatformRfidClient implements RfidClient {
         _devices.add(ReaderDevice.fromMap(event));
       case 'connection':
         final state = event['state'] as String? ?? 'disconnected';
+        if (state != 'connected' && state != 'connecting') {
+          _usbKeyboardConnected = false;
+          _stopWedge();
+        }
         _connection.add(switch (state) {
           'connected' => ReaderConnectionState.connected,
           'connecting' => ReaderConnectionState.connecting,
@@ -79,18 +89,35 @@ class PlatformRfidClient implements RfidClient {
 
   @override
   Future<void> connect(String deviceId) async {
+    _stopWedge();
+    _usbKeyboardConnected = false;
     _connection.add(ReaderConnectionState.connecting);
     await _invoke('connect', {'deviceId': deviceId});
+    if (deviceId.startsWith('usb-kbd:')) {
+      _usbKeyboardConnected = true;
+    }
   }
 
   @override
-  Future<void> disconnect() => _invoke('disconnect');
+  Future<void> disconnect() async {
+    _usbKeyboardConnected = false;
+    _stopWedge();
+    await _invoke('disconnect');
+  }
 
   @override
-  Future<void> startInventory() => _invoke('startInventory');
+  Future<void> startInventory() async {
+    await _invoke('startInventory');
+    if (_usbKeyboardConnected && !Platform.isAndroid) {
+      _startWedge();
+    }
+  }
 
   @override
-  Future<void> stopInventory() => _invoke('stopInventory');
+  Future<void> stopInventory() async {
+    _stopWedge();
+    await _invoke('stopInventory');
+  }
 
   @override
   Future<void> setPower(int dBm) => _invoke('setPower', {'power': dBm});
@@ -120,8 +147,36 @@ class PlatformRfidClient implements RfidClient {
     }
   }
 
+  void _startWedge() {
+    _wedge.start();
+    if (!_wedgeAttached) {
+      HardwareKeyboard.instance.addHandler(_wedge.handleKeyEvent);
+      _wedgeAttached = true;
+    }
+  }
+
+  void _stopWedge() {
+    _wedge.stop();
+    if (_wedgeAttached) {
+      HardwareKeyboard.instance.removeHandler(_wedge.handleKeyEvent);
+      _wedgeAttached = false;
+    }
+  }
+
+  void _onUsbKeyboardEpc(String epc) {
+    _reads.add(TagRead(
+      epc: epc,
+      rssi: -50,
+      antenna: 1,
+      timestamp: _clock(),
+    ));
+  }
+
   @override
   void dispose() {
+    _usbKeyboardConnected = false;
+    _stopWedge();
+    _wedge.dispose();
     _eventSub?.cancel();
     _devices.close();
     _reads.close();

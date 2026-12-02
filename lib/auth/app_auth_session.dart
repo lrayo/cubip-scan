@@ -72,7 +72,6 @@ class AppAuthSession extends AuthSession {
         AppConfig.redirectUrl,
         issuer: _config.trimmedIssuer,
         scopes: AppConfig.scopes,
-        promptValues: const ['login'],
         allowInsecureConnections: _config.allowInsecureConnections,
       ),
     );

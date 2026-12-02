@@ -29,12 +29,40 @@ Future<void> loadFonts() async {
 
   await load('Sora', 'assets/fonts/Sora-Variable.ttf');
   await load('IBMPlexSans', 'assets/fonts/IBMPlexSans-Regular.ttf', 400);
-  final iconFile = File('/home/box/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
-  if (iconFile.existsSync()) {
+  final iconFile = _findMaterialIconsFont();
+  if (iconFile != null) {
     final loader = FontLoader('MaterialIcons');
     loader.addFont(Future.value(ByteData.view(iconFile.readAsBytesSync().buffer)));
     await loader.load();
   }
+}
+
+File? _findMaterialIconsFont() {
+  const relPaths = [
+    'bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+    'cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+    'artifacts/material_fonts/MaterialIcons-Regular.otf',
+    'material_fonts/MaterialIcons-Regular.otf',
+  ];
+  Directory dir = File(Platform.resolvedExecutable).parent;
+  for (var i = 0; i < 7; i++) {
+    for (final rel in relPaths) {
+      final candidate = File('${dir.path}${Platform.pathSeparator}$rel');
+      if (candidate.existsSync()) return candidate;
+    }
+    final parent = dir.parent;
+    if (parent.path == dir.path) break;
+    dir = parent;
+  }
+  final flutterRoot = Platform.environment['FLUTTER_ROOT'];
+  if (flutterRoot != null && flutterRoot.isNotEmpty) {
+    final candidate = File(
+      '$flutterRoot${Platform.pathSeparator}bin${Platform.pathSeparator}cache${Platform.pathSeparator}artifacts${Platform.pathSeparator}material_fonts${Platform.pathSeparator}MaterialIcons-Regular.otf',
+    );
+    if (candidate.existsSync()) return candidate;
+  }
+  final fallback = File('/home/box/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
+  return fallback.existsSync() ? fallback : null;
 }
 
 AppController demoController({int pending = 0, int sent = 0}) {

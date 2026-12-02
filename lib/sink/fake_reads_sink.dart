@@ -74,4 +74,12 @@ class FakeReadsSink extends ChangeNotifier implements TrackingReadsSink {
     _sentCount += pending.length;
     notifyListeners();
   }
+
+  Future<void> clearPending() async {
+    final pending = await _queue.pending();
+    if (pending.isNotEmpty) {
+      await _queue.remove(pending.map((item) => item.clientReadId));
+    }
+    notifyListeners();
+  }
 }
