@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/tag_read.dart';
+import '../net/api_error.dart';
 import 'api_problem.dart';
 import 'offline_queue.dart';
 import 'queued_read.dart';
@@ -17,6 +18,7 @@ typedef TokenRefresher = Future<String?> Function();
 typedef WarehouseIdProvider = String? Function();
 typedef ReaderIdProvider = String? Function();
 typedef LocationIdProvider = String? Function();
+typedef SinkUserIdProvider = String? Function();
 typedef Clock = DateTime Function();
 typedef IdGenerator = String Function();
 
@@ -31,6 +33,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
     required WarehouseIdProvider warehouseIdProvider,
     required ReaderIdProvider readerIdProvider,
     LocationIdProvider? locationIdProvider,
+    SinkUserIdProvider? userIdProvider,
     TokenRefresher? tokenRefresher,
     Clock clock = DateTime.now,
     IdGenerator? idGenerator,
@@ -41,6 +44,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
         _warehouseIdProvider = warehouseIdProvider,
         _readerIdProvider = readerIdProvider,
         _locationIdProvider = locationIdProvider ?? (() => null),
+        _userIdProvider = userIdProvider,
         _tokenRefresher = tokenRefresher,
         _clock = clock,
         _idGenerator = idGenerator ?? const Uuid().v4;
@@ -51,6 +55,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
   final WarehouseIdProvider _warehouseIdProvider;
   final ReaderIdProvider _readerIdProvider;
   final LocationIdProvider _locationIdProvider;
+  final SinkUserIdProvider? _userIdProvider;
   final TokenRefresher? _tokenRefresher;
   final Clock _clock;
   final IdGenerator _idGenerator;
@@ -64,8 +69,10 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
   @override
   Listenable get listenable => this;
 
+  String? get _scopedUserId => _userIdProvider == null ? null : (_userIdProvider() ?? '');
+
   @override
-  int get pendingCount => _queue.length;
+  int get pendingCount => _userIdProvider == null ? _queue.length : _queue.lengthForUser(_scopedUserId);
 
   @override
   int get sentCount => _sentCount;
@@ -88,6 +95,10 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
     if (warehouseId == null || warehouseId.isEmpty) {
       throw StateError('Selecciona una bodega antes de enviar lecturas.');
     }
+    final ownerId = _userIdProvider?.call();
+    if (_userIdProvider != null && (ownerId == null || ownerId.isEmpty)) {
+      throw StateError('Inicia sesión antes de enviar lecturas.');
+    }
     final id = (read.clientReadId != null && read.clientReadId!.isNotEmpty)
         ? read.clientReadId!
         : _idGenerator();
@@ -97,6 +108,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
         warehouseId: warehouseId,
         clientReadId: id,
         locationId: _locationIdProvider(),
+        userId: ownerId,
       ),
     );
     notifyListeners();
@@ -109,7 +121,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
     notifyListeners();
     try {
       while (!_paused) {
-        final batch = await _queue.ready(now: _clock(), limit: maxBatchSize);
+        final batch = await _queue.ready(now: _clock(), limit: maxBatchSize, userId: _scopedUserId);
         if (batch.isEmpty) return;
         var token = await _tokenProvider();
         if (token == null || token.isEmpty) {
@@ -128,6 +140,12 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
           _lastError = null;
           notifyListeners();
         } on HttpReadsException catch (error) {
+          if (error.isTenantMismatch) {
+            _paused = true;
+            _lastError = tenantGroupMismatchMessage;
+            notifyListeners();
+            return;
+          }
           if (error.statusCode == 401) {
             final outcome = await _retryAfterRefresh(prepared, readerId);
             if (outcome == _AuthRetry.sent) {
@@ -180,6 +198,11 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
       _lastError = null;
       return _AuthRetry.sent;
     } on HttpReadsException catch (error) {
+      if (error.isTenantMismatch) {
+        _paused = true;
+        _lastError = tenantGroupMismatchMessage;
+        return _AuthRetry.handled;
+      }
       if (error.statusCode == 401) return _AuthRetry.paused;
       await _handleFailure(batch, error);
       return _AuthRetry.handled;
@@ -206,7 +229,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
 
   /// Desbloquea lecturas retenidas por un error previo (p. ej. 404/422) y reintenta enviarlas.
   Future<void> retryBlocked() async {
-    final pending = await _queue.pending();
+    final pending = await _queue.pending(userId: _scopedUserId);
     for (final item in pending) {
       item.blocked = false;
       item.blockReason = null;
@@ -223,7 +246,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
 
   /// Descarta las lecturas pendientes de la cola local sin enviarlas al servidor.
   Future<void> clearPending() async {
-    final pending = await _queue.pending();
+    final pending = await _queue.pending(userId: _scopedUserId);
     if (pending.isNotEmpty) {
       await _queue.remove(pending.map((item) => item.clientReadId));
     }
@@ -290,8 +313,11 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
         return 'La ubicación no pertenece a esta bodega.';
       case 'WAREHOUSE_NOT_FOUND':
       case 'WAREHOUSE_ACCESS_DENIED':
-        return 'No se pudo enviar a esta bodega.';
+        return 'Tu rol no permite enviar lecturas en esta bodega.';
       default:
+        if (error.statusCode == 403) {
+          return 'Tu rol no permite enviar lecturas en esta bodega.';
+        }
         return 'No se pudieron enviar las lecturas.';
     }
   }

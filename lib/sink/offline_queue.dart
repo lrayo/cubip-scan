@@ -5,11 +5,16 @@ import 'queued_read.dart';
 
 abstract class OfflineQueue {
   Future<void> enqueue(QueuedRead read);
-  Future<List<QueuedRead>> pending();
-  Future<List<QueuedRead>> ready({required DateTime now, int limit = 500});
+  Future<List<QueuedRead>> pending({String? userId});
+  Future<List<QueuedRead>> ready({
+    required DateTime now,
+    int limit = 500,
+    String? userId,
+  });
   Future<void> remove(Iterable<String> clientReadIds);
   Future<void> update(QueuedRead read);
   int get length;
+  int lengthForUser(String? userId);
 }
 
 class MemoryOfflineQueue implements OfflineQueue {
@@ -27,17 +32,40 @@ class MemoryOfflineQueue implements OfflineQueue {
   int get length => _items.length;
 
   @override
+  int lengthForUser(String? userId) {
+    if (userId == null) return _items.length;
+    if (userId.isEmpty) return 0;
+    return _items.values.where((item) => item.userId == userId).length;
+  }
+
+  @override
   Future<void> enqueue(QueuedRead read) async {
     _items.putIfAbsent(read.clientReadId, () => read);
   }
 
   @override
-  Future<List<QueuedRead>> pending() async =>
-      _items.values.toList(growable: false);
+  Future<List<QueuedRead>> pending({String? userId}) async {
+    if (userId == null) {
+      return _items.values.toList(growable: false);
+    }
+    if (userId.isEmpty) return const [];
+    return _items.values
+        .where((item) => item.userId == userId)
+        .toList(growable: false);
+  }
 
   @override
-  Future<List<QueuedRead>> ready({required DateTime now, int limit = 500}) async {
-    final items = _items.values.where((item) => item.isReady(now)).toList();
+  Future<List<QueuedRead>> ready({
+    required DateTime now,
+    int limit = 500,
+    String? userId,
+  }) async {
+    if (userId != null && userId.isEmpty) return const [];
+    final items = _items.values.where((item) {
+      if (!item.isReady(now)) return false;
+      if (userId != null) return item.userId == userId;
+      return true;
+    }).toList();
     if (items.isEmpty) return items;
     final keyed = items
         .where((item) => item.idempotencyKey != null && item.idempotencyKey!.isNotEmpty)
@@ -65,21 +93,43 @@ class MemoryOfflineQueue implements OfflineQueue {
   }
 }
 
+/// Cola persistente por usuario (`sub`).
+/// Política en logout (P8): las lecturas con `userId` se conservan en disco
+/// aisladas por `sub` hasta que ese mismo usuario vuelva a iniciar sesión (o se
+/// desinstale la app). Las entradas huérfanas sin `userId` se purgan al cargar.
 class FileOfflineQueue implements OfflineQueue {
-  FileOfflineQueue(this.file, {MemoryOfflineQueue? memory})
-      : _memory = memory ?? MemoryOfflineQueue();
+  FileOfflineQueue(
+    this.file, {
+    MemoryOfflineQueue? memory,
+    this.purgeOrphansWithoutUser = true,
+  }) : _memory = memory ?? MemoryOfflineQueue();
 
   final File file;
   final MemoryOfflineQueue _memory;
+  final bool purgeOrphansWithoutUser;
 
   Future<void> load() async {
     if (!await file.exists()) return;
-    final raw = jsonDecode(await file.readAsString());
-    if (raw is! List) return;
-    for (final item in raw) {
-      if (item is Map) {
-        await _memory.enqueue(QueuedRead.fromJson(item));
+    try {
+      final raw = jsonDecode(await file.readAsString());
+      if (raw is! List) return;
+      var droppedOrphans = false;
+      for (final item in raw) {
+        if (item is Map) {
+          final parsed = QueuedRead.fromJson(item);
+          if (purgeOrphansWithoutUser &&
+              (parsed.userId == null || parsed.userId!.trim().isEmpty)) {
+            droppedOrphans = true;
+            continue;
+          }
+          await _memory.enqueue(parsed);
+        }
       }
+      if (droppedOrphans) {
+        await _persist();
+      }
+    } catch (_) {
+      // Archivo corrupto: ignorar para no bloquear el arranque.
     }
   }
 
@@ -93,17 +143,25 @@ class FileOfflineQueue implements OfflineQueue {
   int get length => _memory.length;
 
   @override
+  int lengthForUser(String? userId) => _memory.lengthForUser(userId);
+
+  @override
   Future<void> enqueue(QueuedRead read) async {
     await _memory.enqueue(read);
     await _persist();
   }
 
   @override
-  Future<List<QueuedRead>> pending() => _memory.pending();
+  Future<List<QueuedRead>> pending({String? userId}) =>
+      _memory.pending(userId: userId);
 
   @override
-  Future<List<QueuedRead>> ready({required DateTime now, int limit = 500}) =>
-      _memory.ready(now: now, limit: limit);
+  Future<List<QueuedRead>> ready({
+    required DateTime now,
+    int limit = 500,
+    String? userId,
+  }) =>
+      _memory.ready(now: now, limit: limit, userId: userId);
 
   @override
   Future<void> remove(Iterable<String> clientReadIds) async {

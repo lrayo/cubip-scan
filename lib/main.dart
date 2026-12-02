@@ -8,8 +8,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth/app_auth_session.dart';
+import 'auth/permissions.dart';
 import 'catalog/catalog_api.dart';
 import 'config/app_config.dart';
+import 'inventory/pending_receipt.dart';
 import 'inventory/receipt_api.dart';
 import 'screens/app_gate.dart';
 import 'sink/http_reads_sink.dart';
@@ -55,6 +57,7 @@ Future<AppController> createProductionController() async {
     api: HttpReadsApi(config: config),
     queue: queue,
     tokenProvider: auth.accessToken,
+    userIdProvider: () => auth.userId,
     tokenRefresher: auth.refreshAccessToken,
     warehouseIdProvider: () => currentWarehouse?.id,
     locationIdProvider: () => currentLocation?.id,
@@ -96,6 +99,14 @@ Future<AppController> createProductionController() async {
       tokenRefresher: auth.refreshAccessToken,
     ),
     demoReceipts: FakeInventoryReceiptRepository(),
+    pendingReceiptsStore: FilePendingReceiptStore(File('${dir.path}/pending_receipts.json')),
+    permissionsRepository: HttpPermissionsRepository(
+      config: config,
+      tokenProvider: auth.accessToken,
+      tokenRefresher: auth.refreshAccessToken,
+      userIdProvider: () async => auth.userId,
+      cache: FilePermissionsCache(Directory('${dir.path}/permissions')),
+    ),
   );
   controller.addListener(() {
     currentWarehouse = controller.selectedWarehouse;

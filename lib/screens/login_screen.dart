@@ -54,10 +54,11 @@ class LoginScreen extends StatelessWidget {
                   onPressed: controller.enterDemo,
                   child: const Text('Continuar en modo demo'),
                 ),
-                if (controller.statusMessage != null) ...[
+                if (controller.loginNotice != null) ...[
                   const SizedBox(height: 16),
                   Text(
-                    controller.statusMessage!,
+                    controller.loginNotice!,
+                    key: const Key('login-notice'),
                     style: const TextStyle(color: CubipColors.cyanSoft),
                     textAlign: TextAlign.center,
                   ),

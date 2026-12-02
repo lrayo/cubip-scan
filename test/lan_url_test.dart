@@ -16,7 +16,16 @@ void main() {
       expect(validateServerUrl('https://example.com/v1').ok, isTrue);
     });
 
-    test('acepta http solo en hosts de LAN', () {
+    test('sin APP_FLAVOR (por defecto cliente) rechaza http incluso en LAN (fail-closed)', () {
+      expect(AppFlavor.current(), AppFlavor.cliente);
+      expect(AppFlavor.allowsLanHttp(), isFalse);
+      final res = validateServerUrl('http://192.168.1.10:8080', label: 'URL de Keycloak');
+      expect(res.ok, isFalse);
+      expect(res.message, contains('ni siquiera en la red local'));
+      expect(isInsecureLanUrl('http://192.168.1.10:8080'), isFalse);
+    });
+
+    test('acepta http solo en hosts de LAN cuando el flavor es demo', () {
       const valid = [
         'http://192.168.1.20:8080',
         'http://192.168.0.1',
@@ -32,9 +41,9 @@ void main() {
         'http://api.midominio.local:8081',
       ];
       for (final url in valid) {
-        final result = validateServerUrl(url, label: 'URL de Keycloak');
+        final result = validateServerUrl(url, label: 'URL de Keycloak', flavor: AppFlavor.demo);
         expect(result.ok, isTrue, reason: url);
-        expect(isInsecureLanUrl(url), isTrue, reason: url);
+        expect(isInsecureLanUrl(url, flavor: AppFlavor.demo), isTrue, reason: url);
       }
     });
 
@@ -50,7 +59,7 @@ void main() {
         'http://keycloak.local.evil.com',
       ];
       for (final url in invalid) {
-        final result = validateServerUrl(url, label: 'URL de la API');
+        final result = validateServerUrl(url, label: 'URL de la API', flavor: AppFlavor.demo);
         expect(result.ok, isFalse, reason: url);
         expect(result.message, contains('red local'), reason: url);
         expect(isInsecureLanUrl(url), isFalse, reason: url);
@@ -111,7 +120,8 @@ void main() {
 
       config.setKeycloakUrl('http://10.0.0.8:8080');
       expect(config.builtIssuer, 'http://10.0.0.8:8080/realms/wms-realm');
-      expect(config.allowInsecureConnections, isTrue);
+      expect(config.allowInsecureConnections, isFalse);
+      expect(isInsecureLanUrl(config.trimmedIssuer, flavor: AppFlavor.demo), isTrue);
     });
   });
 
@@ -143,7 +153,7 @@ void main() {
         }
         return http.Response('missing', 404);
       });
-      final result = await ConnectionProbe(client: client).check(config());
+      final result = await ConnectionProbe(client: client).check(config(), flavor: AppFlavor.demo);
       expect(result.ok, isTrue);
       expect(result.message, contains('Conexión lista'));
     });
@@ -158,7 +168,7 @@ void main() {
         }
         return http.Response('ok', 200);
       });
-      final result = await ConnectionProbe(client: client).check(config());
+      final result = await ConnectionProbe(client: client).check(config(), flavor: AppFlavor.demo);
       expect(result.ok, isFalse);
       expect(result.message, contains('401'));
       expect(result.message, contains(ConnectionProbe.healthzPath));
@@ -178,7 +188,7 @@ void main() {
         }
         return http.Response('ok', 200);
       });
-      final result = await ConnectionProbe(client: client).check(config());
+      final result = await ConnectionProbe(client: client).check(config(), flavor: AppFlavor.demo);
       expect(result.ok, isFalse);
       expect(result.message, contains('DOWN'));
       expect(result.message, contains('UP'));
@@ -194,7 +204,7 @@ void main() {
         }
         return http.Response('ok', 200);
       });
-      final result = await ConnectionProbe(client: client).check(config());
+      final result = await ConnectionProbe(client: client).check(config(), flavor: AppFlavor.demo);
       expect(result.ok, isFalse);
       expect(result.message, contains('UP'));
     });
@@ -210,7 +220,7 @@ void main() {
         }
         return http.Response('ok', 200);
       });
-      final result = await ConnectionProbe(client: client).check(config());
+      final result = await ConnectionProbe(client: client).check(config(), flavor: AppFlavor.demo);
       expect(result.ok, isFalse);
       expect(result.message, contains('no coincide'));
       expect(result.message, contains('otro'));
@@ -223,7 +233,7 @@ void main() {
         }
         throw http.ClientException('connection refused');
       });
-      final result = await ConnectionProbe(client: client).check(config());
+      final result = await ConnectionProbe(client: client).check(config(), flavor: AppFlavor.demo);
       expect(result.ok, isFalse);
       expect(result.message, contains('No se pudo alcanzar la API'));
     });
@@ -240,6 +250,7 @@ void main() {
           realm: 'wms-realm',
           apiBaseUrl: 'https://api.example.com',
         ),
+        flavor: AppFlavor.demo,
       );
       expect(called, isFalse);
       expect(result.ok, isFalse);

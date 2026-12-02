@@ -24,6 +24,39 @@ class _WarehouseScreenState extends State<WarehouseScreen> {
     }
   }
 
+  Future<void> _handleLogout(BuildContext context, AppController controller) async {
+    final pending = controller.totalPendingCount;
+    if (pending <= 0) {
+      await controller.logout();
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: CubipColors.navyRaised,
+        title: const Text('Envíos pendientes'),
+        content: Text(
+          'Tienes $pending envío${pending == 1 ? '' : 's'} pendiente${pending == 1 ? '' : 's'}. '
+          'Se guardarán para tu usuario y solo se enviarán cuando vuelvas a iniciar sesión.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            key: const Key('confirm-logout-with-pending'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Cerrar sesión'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.logout();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -41,7 +74,8 @@ class _WarehouseScreenState extends State<WarehouseScreen> {
                 icon: const Icon(Icons.refresh),
               ),
               TextButton(
-                onPressed: controller.logout,
+                key: const Key('warehouse-logout-button'),
+                onPressed: () => _handleLogout(context, controller),
                 child: const Text('Salir'),
               ),
             ],
@@ -64,7 +98,32 @@ class _WarehouseScreenState extends State<WarehouseScreen> {
                     style: TextStyle(color: CubipColors.muted, fontSize: 13),
                   ),
                 ),
-              if (controller.warehousesError != null)
+              if (controller.tenantMismatchError != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: Card(
+                    key: const Key('tenant-mismatch-card'),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            controller.tenantMismatchError!,
+                            style: const TextStyle(color: Color(0xFFFF8A80), height: 1.4),
+                          ),
+                          const SizedBox(height: 10),
+                          OutlinedButton(
+                            key: const Key('tenant-mismatch-logout'),
+                            onPressed: () => _handleLogout(context, controller),
+                            child: const Text('Cerrar sesión'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              if (controller.tenantMismatchError == null && controller.warehousesError != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                   child: Text(

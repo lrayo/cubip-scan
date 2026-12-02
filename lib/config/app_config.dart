@@ -22,6 +22,8 @@ class AppConfig extends ChangeNotifier {
   static const String defaultRealm = 'wms-realm';
   static const String defaultKeycloakUrl = 'https://auth.cubip.app';
   static const String defaultApiBaseUrl = 'https://api.cubip.app';
+  static const String clientVersion = '1.0.0+1';
+  static const String clientVersionHeader = 'X-Client-Version';
 
   /// Issuer completo si se sobrescribe; vacío = se arma con Keycloak + realm.
   String issuer;

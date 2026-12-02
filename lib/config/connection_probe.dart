@@ -26,13 +26,13 @@ class ConnectionProbe {
   static Uri healthzUri(String apiBase) =>
       Uri.parse('${trimTrailingSlash(apiBase)}$healthzPath');
 
-  Future<ConnectionCheckResult> check(AppConfig config) async {
-    final apiCheck = validateServerUrl(config.trimmedApiBase, label: 'URL de la API');
+  Future<ConnectionCheckResult> check(AppConfig config, {String? flavor}) async {
+    final apiCheck = validateServerUrl(config.trimmedApiBase, label: 'URL de la API', flavor: flavor);
     if (!apiCheck.ok) {
       return ConnectionCheckResult(ok: false, message: apiCheck.message!);
     }
     final issuer = config.trimmedIssuer;
-    final issuerCheck = validateServerUrl(issuer, label: 'URL de Keycloak / issuer');
+    final issuerCheck = validateServerUrl(issuer, label: 'URL de Keycloak / issuer', flavor: flavor);
     if (!issuerCheck.ok) {
       return ConnectionCheckResult(ok: false, message: issuerCheck.message!);
     }

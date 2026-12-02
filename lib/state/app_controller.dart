@@ -4,13 +4,17 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:uuid/uuid.dart';
 
 import '../auth/auth_session.dart';
+import '../auth/permissions.dart';
 import '../catalog/catalog_api.dart';
 import '../config/app_config.dart';
 import '../config/connection_probe.dart';
+import '../inventory/pending_receipt.dart';
 import '../inventory/receipt_api.dart';
 import '../models/reader_device.dart';
+import '../net/api_error.dart';
 import '../models/tag_read.dart';
 import '../rfid/csv_export.dart';
 import '../rfid/demo_rfid_client.dart';
@@ -20,6 +24,7 @@ import '../rfid/rfid_client.dart';
 import '../sink/fake_reads_sink.dart';
 import '../sink/http_reads_sink.dart';
 import '../sink/reads_sink.dart';
+import '../sink/rfid_reads_dto.dart';
 import '../location/location.dart';
 import '../warehouse/warehouse.dart';
 
@@ -41,8 +46,11 @@ class AppController extends ChangeNotifier {
     CatalogRepository? demoCatalog,
     InventoryReceiptRepository? receipts,
     InventoryReceiptRepository? demoReceipts,
+    PendingReceiptStore? pendingReceiptsStore,
     TrackingReadsSink? httpSink,
     TrackingReadsSink? demoSink,
+    PermissionsRepository? permissionsRepository,
+    UserPermissions? initialPermissions,
     ConnectionProbe? connectionProbe,
   })  : _platformClient = platformClient ?? PlatformRfidClient(),
         _demoClient = demoClient ?? DemoRfidClient(),
@@ -56,8 +64,11 @@ class AppController extends ChangeNotifier {
         _demoCatalog = demoCatalog ?? FakeCatalogRepository(),
         _prodReceipts = receipts ?? FakeInventoryReceiptRepository(),
         _demoReceipts = demoReceipts ?? FakeInventoryReceiptRepository(),
+        _pendingReceiptsStore = pendingReceiptsStore ?? MemoryPendingReceiptStore(),
         _httpSink = httpSink ?? FakeReadsSink(),
         _demoSink = demoSink ?? FakeReadsSink(),
+        _permissionsRepo = permissionsRepository,
+        permissions = initialPermissions ?? (permissionsRepository == null ? UserPermissions.allowAll() : null),
         _connectionProbe = connectionProbe ?? ConnectionProbe() {
     _bind(_client);
     _activeSink.listenable.addListener(_onSinkChanged);
@@ -76,8 +87,10 @@ class AppController extends ChangeNotifier {
   final CatalogRepository _demoCatalog;
   final InventoryReceiptRepository _prodReceipts;
   final InventoryReceiptRepository _demoReceipts;
+  final PendingReceiptStore _pendingReceiptsStore;
   final TrackingReadsSink _httpSink;
   final TrackingReadsSink _demoSink;
+  final PermissionsRepository? _permissionsRepo;
   final ConnectionProbe _connectionProbe;
   final InventoryStore store = InventoryStore();
 
@@ -88,6 +101,11 @@ class AppController extends ChangeNotifier {
   bool demoMode = false;
   int powerDbm = 26;
   String? statusMessage;
+  String? tenantMismatchError;
+  UserPermissions? permissions;
+  bool permissionsLoading = false;
+  bool permissionsFromCache = false;
+  String? permissionsError;
   Warehouse? selectedWarehouse;
   List<Warehouse> warehouses = const [];
   bool warehousesLoading = false;
@@ -119,6 +137,13 @@ class AppController extends ChangeNotifier {
   int? _manualReceiptQuantity;
   final Map<String, EpcAssignment> knownEpcs = {};
   final Set<String> unregisteredEpcs = {};
+  final Map<String, int> _pendingLookupCounts = {};
+  Set<String> get pendingLookupEpcs => _pendingLookupCounts.keys.toSet();
+  final Set<String> failedLookupEpcs = {};
+  String? lookupError;
+  List<PendingReceipt> pendingReceipts = const [];
+  PendingReceipt? _receiptPersistenceRetry;
+  String? _pendingMoveIdempotencyKey;
   EpcAssignment? lastKnownAssignment;
   String? lastUnregisteredEpc;
   EpcAssignment? pendingMovePrompt;
@@ -153,6 +178,74 @@ class AppController extends ChangeNotifier {
 
   int get pendingCount => _activeSink.pendingCount;
 
+  int get totalPendingCount => pendingCount + pendingReceipts.length;
+
+  bool get hasPendingLookupEpcs => store.entries
+      .any((e) => _pendingLookupCounts.containsKey(e.epc.toUpperCase()));
+
+  bool get hasFailedLookupEpcs =>
+      store.entries.any((e) => failedLookupEpcs.contains(e.epc.toUpperCase()));
+
+  String? get loginNotice => statusMessage ?? auth.sessionMessage;
+
+  bool get canReceiveInSelectedWarehouse {
+    if (demoMode) return true;
+    return permissions?.canReceiveIn(selectedWarehouse?.id) ?? false;
+  }
+
+  bool get canMoveInSelectedWarehouse {
+    if (demoMode) return true;
+    return permissions?.canMoveIn(selectedWarehouse?.id) ?? false;
+  }
+
+  bool get canCreateProduct {
+    if (demoMode) return true;
+    return permissions?.canCreateProduct() ?? false;
+  }
+
+  bool get canPublishReads {
+    if (demoMode) return true;
+    return permissions?.canPublishReadsIn(selectedWarehouse?.id) ?? false;
+  }
+
+  Future<void> loadPermissions() async {
+    if (demoMode) {
+      permissions = UserPermissions.allowAll();
+      permissionsError = null;
+      permissionsFromCache = false;
+      notifyListeners();
+      return;
+    }
+    final repo = _permissionsRepo;
+    if (repo == null) return;
+    permissionsLoading = true;
+    permissionsError = null;
+    notifyListeners();
+    try {
+      final result = await repo.load();
+      permissions = result.permissions;
+      permissionsFromCache = result.fromCache;
+      permissionsError = null;
+      if (!canReceiveInSelectedWarehouse) {
+        scanMode = ScanScreenMode.readOnly;
+      }
+    } catch (e) {
+      final err = ApiError.fromException(e, action: 'consultar tus permisos');
+      permissions = UserPermissions.readOnly(auth.userId ?? '');
+      permissionsFromCache = false;
+      scanMode = ScanScreenMode.readOnly;
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      } else {
+        permissionsError =
+            'No se pudieron cargar tus permisos. Quedaste en modo solo consulta.';
+      }
+    } finally {
+      permissionsLoading = false;
+      notifyListeners();
+    }
+  }
+
   int get sentCount => _activeSink.sentCount;
 
   String? get syncError => _activeSink.lastError;
@@ -164,6 +257,8 @@ class AppController extends ChangeNotifier {
       _rebindSink();
     }
     if (auth.isLoggedIn && !demoMode) {
+      await loadPermissions();
+      await _loadPendingReceipts();
       unawaited(loadProducts());
       if (selectedWarehouse != null) {
         unawaited(loadLocations());
@@ -174,17 +269,20 @@ class AppController extends ChangeNotifier {
 
   Future<void> login() async {
     statusMessage = null;
+    auth.clearSessionMessage();
     notifyListeners();
     try {
       await auth.login();
+      await loadPermissions();
+      await _loadPendingReceipts();
       await loadWarehouses();
       unawaited(loadProducts());
       final sink = _httpSink;
       if (sink is HttpReadsSink) {
         await sink.resume();
       }
-    } catch (e) {
-      statusMessage = 'No se pudo iniciar sesión: $e';
+    } catch (_) {
+      statusMessage = 'No se pudo iniciar sesión. Intenta de nuevo.';
     }
     notifyListeners();
   }
@@ -197,6 +295,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    final previousUserId = auth.userId;
     await stopInventory();
     await _client.disconnect();
     selectedWarehouse = null;
@@ -213,6 +312,35 @@ class AppController extends ChangeNotifier {
     locationPrefix = '';
     pinningLocation = false;
     _pinReads.clear();
+    store.clear();
+    products = const [];
+    selectedProduct = null;
+    productsLoading = false;
+    submittingReceipt = false;
+    receiptMessage = null;
+    receiptError = null;
+    _manualReceiptQuantity = null;
+    knownEpcs.clear();
+    unregisteredEpcs.clear();
+    failedLookupEpcs.clear();
+    lookupError = null;
+    pendingReceipts = const [];
+    _receiptPersistenceRetry = null;
+    _pendingMoveIdempotencyKey = null;
+    lastKnownAssignment = null;
+    lastUnregisteredEpc = null;
+    pendingMovePrompt = null;
+    movingTag = false;
+    statusMessage = null;
+    tenantMismatchError = null;
+    permissions = _permissionsRepo == null ? UserPermissions.allowAll() : null;
+    permissionsLoading = false;
+    permissionsFromCache = false;
+    permissionsError = null;
+    scanMode = ScanScreenMode.receive;
+    if (previousUserId != null && previousUserId.isNotEmpty) {
+      await _permissionsRepo?.clearCache(previousUserId);
+    }
     await auth.logout();
     if (demoMode) {
       await setDemoMode(false);
@@ -247,10 +375,12 @@ class AppController extends ChangeNotifier {
       warehousesError = error.message;
       warehousesCanRetry = error.canRetry;
       warehousesForbidden = error.isForbidden;
-      if (error.isForbidden || error.isSessionExpired) {
+      if (error.isForbidden || error.isSessionExpired || error.isTenantMismatch) {
         warehouses = const [];
       }
-      if (error.isSessionExpired) {
+      if (error.isTenantMismatch) {
+        tenantMismatchError = error.message;
+      } else if (error.isSessionExpired) {
         statusMessage = error.message;
       }
     } catch (_) {
@@ -269,6 +399,9 @@ class AppController extends ChangeNotifier {
   void selectWarehouse(Warehouse warehouse) {
     selectedWarehouse = warehouse;
     selectedLocation = null;
+    if (!canReceiveInSelectedWarehouse) {
+      scanMode = ScanScreenMode.readOnly;
+    }
     unawaited(loadLocations());
     notifyListeners();
   }
@@ -312,7 +445,11 @@ class AppController extends ChangeNotifier {
         statusMessage = 'Sin conexión: se muestran las ubicaciones guardadas.';
       }
     } catch (e) {
-      statusMessage = 'No se pudieron cargar las ubicaciones.';
+      final err = ApiError.fromException(e, action: 'consultar ubicaciones');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      statusMessage = err.message;
     } finally {
       locationsLoading = false;
       notifyListeners();
@@ -383,7 +520,11 @@ class AppController extends ChangeNotifier {
       }
       receiptError = null;
     } catch (e) {
-      receiptError = '$e';
+      final err = ApiError.fromException(e, action: 'consultar el catálogo');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      receiptError = err.message;
     } finally {
       productsLoading = false;
       notifyListeners();
@@ -414,7 +555,11 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return created;
     } catch (e) {
-      receiptError = '$e';
+      final err = ApiError.fromException(e, action: 'crear artículos');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      receiptError = err.message;
       notifyListeners();
       return null;
     }
@@ -451,7 +596,59 @@ class AppController extends ChangeNotifier {
     setManualReceiptQuantity((current + delta).clamp(1, 999999));
   }
 
+  Future<void> _loadPendingReceipts() async {
+    final uid = auth.userId;
+    if (demoMode || uid == null || uid.isEmpty) {
+      pendingReceipts = const [];
+      return;
+    }
+    pendingReceipts = await _pendingReceiptsStore.listForUser(uid);
+  }
+
+  String? get _currentReaderCode {
+    final device = selected;
+    if (device == null) return null;
+    final raw = device.name.isNotEmpty ? device.name : device.id;
+    return RfidReadsDto.normalizeReaderId(raw);
+  }
+
+  PendingReceipt? _findMatchingPendingReceipt({
+    required String userId,
+    required String warehouseId,
+    required String locationId,
+    required String productId,
+    required int quantity,
+    required List<String> epcs,
+  }) {
+    final targetEpcs = [for (final e in epcs) e.trim().toUpperCase()]..sort();
+    final candidates = [
+      ...pendingReceipts,
+      ?_receiptPersistenceRetry,
+    ];
+    for (final item in candidates) {
+      if (item.userId != userId ||
+          item.warehouseId != warehouseId ||
+          item.locationId != locationId ||
+          item.productId != productId ||
+          item.quantity != quantity) {
+        continue;
+      }
+      final itemEpcs = [for (final e in item.epcs) e.trim().toUpperCase()]..sort();
+      if (itemEpcs.length != targetEpcs.length) continue;
+      var same = true;
+      for (var i = 0; i < targetEpcs.length; i++) {
+        if (itemEpcs[i] != targetEpcs[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return item;
+    }
+    return null;
+  }
+
   Future<bool> registerScannedReceipt({int? quantityOverride}) async {
+    if (submittingReceipt) return false;
     final warehouse = selectedWarehouse;
     final location = selectedLocation;
     final product = selectedProduct;
@@ -471,13 +668,25 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    if (qty <= 0) {
-      receiptError = 'Lee al menos una etiqueta RFID antes de registrar.';
+    if (hasPendingLookupEpcs) {
+      receiptError =
+          'Verificando etiquetas en el servidor… espera un momento antes de registrar.';
+      notifyListeners();
+      return false;
+    }
+    if (hasFailedLookupEpcs) {
+      receiptError =
+          'No se pudo verificar una o más etiquetas. Reintenta la consulta antes de registrar.';
       notifyListeners();
       return false;
     }
     final epcs = [for (final entry in store.entries) entry.epc];
-    if (receiptCountMode == ReceiptCountMode.uniquePerTag && epcs.isNotEmpty) {
+    if (qty <= 0 || epcs.isEmpty) {
+      receiptError = 'Lee al menos una etiqueta RFID antes de registrar.';
+      notifyListeners();
+      return false;
+    }
+    if (receiptCountMode == ReceiptCountMode.uniquePerTag) {
       final allSameLocation = epcs.every((epc) {
         final known = knownEpcs[epc.toUpperCase()];
         return known != null && known.locationId == location.id;
@@ -489,49 +698,144 @@ class AppController extends ChangeNotifier {
         return false;
       }
     }
+
     submittingReceipt = true;
     receiptError = null;
     receiptMessage = null;
     notifyListeners();
-    try {
-      await _activeReceipts.recordReceipt(
-        warehouseId: warehouse.id,
-        targetLocationId: location.id,
-        productId: product.id,
-        quantity: qty,
-        epcs: epcs,
-      );
-      if (epcs.isNotEmpty) {
-        try {
-          await _activeReceipts.assignEpcs(
+
+    final currentUid = auth.userId ?? '';
+    final existing = !demoMode && currentUid.isNotEmpty
+        ? _findMatchingPendingReceipt(
+            userId: currentUid,
             warehouseId: warehouse.id,
             locationId: location.id,
             productId: product.id,
+            quantity: qty,
             epcs: epcs,
-          );
+          )
+        : null;
+    final pending = existing ?? PendingReceipt(
+      idempotencyKey: const Uuid().v4(),
+      userId: currentUid,
+      warehouseId: warehouse.id,
+      locationId: location.id,
+      locationCode: location.code,
+      productId: product.id,
+      productSku: product.sku,
+      productName: product.name,
+      quantity: qty,
+      epcs: epcs,
+      readerCode: _currentReaderCode,
+      createdAt: DateTime.now().toUtc(),
+    );
+    return _submitPendingReceipt(pending, alreadyLocked: true);
+  }
+
+  Future<bool> retryPendingReceipt(String idempotencyKey) async {
+    if (submittingReceipt) return false;
+    final match = pendingReceipts.where((p) => p.idempotencyKey == idempotencyKey);
+    if (match.isEmpty) return false;
+    return _submitPendingReceipt(match.first);
+  }
+
+  Future<void> discardPendingReceipt(String idempotencyKey) async {
+    await _pendingReceiptsStore.remove(idempotencyKey);
+    await _loadPendingReceipts();
+    notifyListeners();
+  }
+
+  Future<bool> _submitPendingReceipt(
+    PendingReceipt pending, {
+    bool alreadyLocked = false,
+  }) async {
+    if (!alreadyLocked) {
+      if (submittingReceipt) return false;
+      submittingReceipt = true;
+    }
+    receiptError = null;
+    receiptMessage = null;
+    notifyListeners();
+    if (!demoMode && pending.userId.isEmpty) {
+      receiptError =
+          'No se pudo identificar la sesión. Inicia sesión de nuevo antes de registrar.';
+      submittingReceipt = false;
+      notifyListeners();
+      return false;
+    }
+    if (!demoMode) {
+      try {
+        await _pendingReceiptsStore.save(pending);
+        final saved = await _pendingReceiptsStore.listForUser(pending.userId);
+        if (!saved.any((item) => item.idempotencyKey == pending.idempotencyKey)) {
+          throw StateError('El ingreso pendiente no quedó guardado.');
+        }
+        await _loadPendingReceipts();
+        if (_receiptPersistenceRetry?.idempotencyKey == pending.idempotencyKey) {
+          _receiptPersistenceRetry = null;
+        }
+      } catch (_) {
+        _receiptPersistenceRetry = pending;
+        try {
+          await _loadPendingReceipts();
         } catch (_) {
-          // No invalida el ingreso ya confirmado en inventario.
+          // The next attempt will write the retained operation before sending.
         }
-        for (final epc in epcs) {
-          final norm = epc.toUpperCase();
-          knownEpcs[norm] = EpcAssignment(
-            epc: norm,
-            productId: product.id,
-            productSku: product.sku,
-            productName: product.name,
-            locationId: location.id,
-            locationCode: location.code,
-            locationName: location.name,
-            warehouseId: warehouse.id,
-            status: 'ACTIVE',
-          );
-        }
+        receiptError =
+            'No se pudo guardar el ingreso pendiente en este dispositivo. No se envió; inténtalo de nuevo.';
+        submittingReceipt = false;
+        notifyListeners();
+        return false;
       }
-      receiptMessage =
-          'Ingreso registrado: $qty unid. de ${product.sku} en ${location.code}. Ya visible en el 3D.';
+    }
+    try {
+      final result = await _activeReceipts.recordReceipt(
+        warehouseId: pending.warehouseId,
+        targetLocationId: pending.locationId,
+        productId: pending.productId,
+        quantity: pending.quantity,
+        epcs: pending.epcs,
+        idempotencyKey: pending.idempotencyKey,
+        readerCode: pending.readerCode,
+        notes: pending.notes,
+      );
+      if (!demoMode) {
+        await _pendingReceiptsStore.remove(pending.idempotencyKey);
+        await _loadPendingReceipts();
+      }
+      for (final epc in pending.epcs) {
+        final norm = epc.toUpperCase();
+        knownEpcs[norm] = EpcAssignment(
+          epc: norm,
+          productId: pending.productId,
+          productSku: pending.productSku,
+          productName: pending.productName,
+          locationId: pending.locationId,
+          locationCode: pending.locationCode,
+          warehouseId: pending.warehouseId,
+          status: 'ACTIVE',
+        );
+        unregisteredEpcs.remove(norm);
+        failedLookupEpcs.remove(norm);
+      }
+      receiptMessage = result.replayed
+          ? 'Ingreso confirmado (ya estaba registrado): ${pending.quantity} unid. de ${pending.productSku} en ${pending.locationCode}.'
+          : 'Ingreso registrado: ${pending.quantity} unid. de ${pending.productSku} en ${pending.locationCode}. Ya visible en el 3D.';
       return true;
     } catch (e) {
-      receiptError = '$e';
+      final err = ApiError.fromException(e, action: 'registrar ingresos en esta bodega');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      if (!demoMode && pending.userId.isNotEmpty) {
+        if (err.isRetryable) {
+          await _pendingReceiptsStore.save(pending.withError(err.message));
+        } else {
+          await _pendingReceiptsStore.remove(pending.idempotencyKey);
+        }
+        await _loadPendingReceipts();
+      }
+      receiptError = err.message;
       return false;
     } finally {
       submittingReceipt = false;
@@ -539,10 +843,38 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> retryFailedLookups() async {
+    final epcs = List<String>.from(failedLookupEpcs);
+    for (final epc in epcs) {
+      await _inspectScannedEpc(epc);
+    }
+  }
+
   Future<void> _inspectScannedEpc(String rawEpc) async {
     final epc = rawEpc.trim().toUpperCase();
     if (epc.isEmpty) return;
-    final found = await _activeReceipts.lookupEpcs([epc]);
+    _pendingLookupCounts.update(epc, (count) => count + 1, ifAbsent: () => 1);
+    notifyListeners();
+    final Map<String, EpcAssignment> found;
+    try {
+      found = await _activeReceipts.lookupEpcs([epc]);
+    } catch (e) {
+      final err = ApiError.fromException(e, action: 'consultar etiquetas');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      _finishEpcLookup(epc);
+      failedLookupEpcs.add(epc);
+      unregisteredEpcs.remove(epc);
+      lookupError = err.message;
+      notifyListeners();
+      return;
+    }
+    _finishEpcLookup(epc);
+    failedLookupEpcs.remove(epc);
+    if (failedLookupEpcs.isEmpty) {
+      lookupError = null;
+    }
     final assignment = found[epc];
     if (assignment == null) {
       unregisteredEpcs.add(epc);
@@ -584,13 +916,24 @@ class AppController extends ChangeNotifier {
           : 'producto asignado';
       receiptError =
           'La etiqueta $epc ya está registrada en ${location.code} ($sku). No se duplicará el ingreso.';
-    } else if (location != null &&
+    } else if (canMoveInSelectedWarehouse &&
+        location != null &&
         assignment.locationId != null &&
         assignment.locationId != location.id &&
         assignment.productId != null) {
       pendingMovePrompt = assignment;
+      _pendingMoveIdempotencyKey = const Uuid().v4();
     }
     notifyListeners();
+  }
+
+  void _finishEpcLookup(String epc) {
+    final count = _pendingLookupCounts[epc];
+    if (count == null || count <= 1) {
+      _pendingLookupCounts.remove(epc);
+    } else {
+      _pendingLookupCounts[epc] = count - 1;
+    }
   }
 
   void useKnownTagLocation() {
@@ -627,6 +970,7 @@ class AppController extends ChangeNotifier {
       final sourceWarehouseId = assignment.warehouseId?.isNotEmpty == true
           ? assignment.warehouseId!
           : warehouse.id;
+      _pendingMoveIdempotencyKey ??= const Uuid().v4();
       await _activeReceipts.recordTransfer(
         warehouseId: sourceWarehouseId,
         targetWarehouseId: warehouse.id,
@@ -635,15 +979,15 @@ class AppController extends ChangeNotifier {
         productId: assignment.productId!,
         quantity: 1,
         epcs: [assignment.epc],
+        idempotencyKey: _pendingMoveIdempotencyKey,
       );
-      try {
-        await _activeReceipts.assignEpcs(
-          warehouseId: warehouse.id,
-          locationId: location.id,
-          productId: assignment.productId!,
-          epcs: [assignment.epc],
-        );
-      } catch (_) {}
+      await _activeReceipts.assignEpcs(
+        warehouseId: warehouse.id,
+        locationId: location.id,
+        productId: assignment.productId!,
+        epcs: [assignment.epc],
+      );
+      _pendingMoveIdempotencyKey = null;
       knownEpcs[assignment.epc.toUpperCase()] = EpcAssignment(
         epc: assignment.epc.toUpperCase(),
         productId: assignment.productId,
@@ -668,7 +1012,11 @@ class AppController extends ChangeNotifier {
           'Etiqueta movida de $fromLabel a ${location.code}. Ya visible en el 3D.';
       return true;
     } catch (e) {
-      receiptError = '$e';
+      final err = ApiError.fromException(e, action: 'mover etiquetas');
+      if (err.isTenantMismatch) {
+        tenantMismatchError = err.message;
+      }
+      receiptError = err.message;
       return false;
     } finally {
       movingTag = false;
@@ -688,6 +1036,7 @@ class AppController extends ChangeNotifier {
         lastKnownAssignment = null;
       }
       pendingMovePrompt = null;
+      _pendingMoveIdempotencyKey = null;
       notifyListeners();
     }
   }
@@ -871,6 +1220,9 @@ class AppController extends ChangeNotifier {
     lastKnownAssignment = null;
     lastUnregisteredEpc = null;
     unregisteredEpcs.clear();
+    // Keep active lookups until their requests finish, even if inventory clears.
+    failedLookupEpcs.clear();
+    lookupError = null;
     receiptMessage = null;
     receiptError = null;
     notifyListeners();
@@ -879,6 +1231,10 @@ class AppController extends ChangeNotifier {
   void removeTag(String epc) {
     final upper = epc.toUpperCase();
     unregisteredEpcs.remove(upper);
+    failedLookupEpcs.remove(upper);
+    if (failedLookupEpcs.isEmpty) {
+      lookupError = null;
+    }
     if (pendingMovePrompt?.epc.toUpperCase() == upper) {
       pendingMovePrompt = null;
     }
@@ -950,7 +1306,9 @@ class AppController extends ChangeNotifier {
           return;
         }
         store.add(read);
-        unawaited(_activeSink.publish(read));
+        if (canPublishReads) {
+          unawaited(_activeSink.publish(read));
+        }
         if (receiptCountMode == ReceiptCountMode.uniquePerTag) {
           inventoryRunning = false;
           unawaited(_client.stopInventory());
@@ -962,7 +1320,9 @@ class AppController extends ChangeNotifier {
         return;
       }
       store.add(read);
-      unawaited(_activeSink.publish(read));
+      if (canPublishReads) {
+        unawaited(_activeSink.publish(read));
+      }
       if (receiptCountMode == ReceiptCountMode.uniquePerTag) {
         inventoryRunning = false;
         unawaited(_client.stopInventory());

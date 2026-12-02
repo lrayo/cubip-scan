@@ -59,6 +59,7 @@ class WarehouseListException implements Exception {
     this.canRetry = true,
     this.isForbidden = false,
     this.isSessionExpired = false,
+    this.isTenantMismatch = false,
   });
 
   final String message;
@@ -66,6 +67,7 @@ class WarehouseListException implements Exception {
   final bool canRetry;
   final bool isForbidden;
   final bool isSessionExpired;
+  final bool isTenantMismatch;
 
   @override
   String toString() => message;
