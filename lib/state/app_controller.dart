@@ -153,6 +153,10 @@ class AppController extends ChangeNotifier {
 
   int get pendingCount => _activeSink.pendingCount;
 
+  int get totalPendingCount => pendingCount;
+
+  String? get loginNotice => statusMessage ?? auth.sessionMessage;
+
   int get sentCount => _activeSink.sentCount;
 
   String? get syncError => _activeSink.lastError;
@@ -174,6 +178,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> login() async {
     statusMessage = null;
+    auth.clearSessionMessage();
     notifyListeners();
     try {
       await auth.login();
@@ -183,8 +188,8 @@ class AppController extends ChangeNotifier {
       if (sink is HttpReadsSink) {
         await sink.resume();
       }
-    } catch (e) {
-      statusMessage = 'No se pudo iniciar sesión: $e';
+    } catch (_) {
+      statusMessage = 'No se pudo iniciar sesión. Intenta de nuevo.';
     }
     notifyListeners();
   }
@@ -213,6 +218,21 @@ class AppController extends ChangeNotifier {
     locationPrefix = '';
     pinningLocation = false;
     _pinReads.clear();
+    store.clear();
+    products = const [];
+    selectedProduct = null;
+    productsLoading = false;
+    submittingReceipt = false;
+    receiptMessage = null;
+    receiptError = null;
+    _manualReceiptQuantity = null;
+    knownEpcs.clear();
+    unregisteredEpcs.clear();
+    lastKnownAssignment = null;
+    lastUnregisteredEpc = null;
+    pendingMovePrompt = null;
+    movingTag = false;
+    statusMessage = null;
     await auth.logout();
     if (demoMode) {
       await setDemoMode(false);

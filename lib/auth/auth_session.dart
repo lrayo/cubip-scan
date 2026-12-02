@@ -16,6 +16,11 @@ abstract class AuthSession extends ChangeNotifier {
 
   /// `sub` del token (o equivalente) para la caché por usuario.
   String? get userId;
+
+  /// Aviso en español cuando la sesión se cierra automáticamente (p. ej. vencida).
+  String? get sessionMessage => null;
+
+  void clearSessionMessage() {}
 }
 
 /// Sesión en memoria para tests y para el modo demo (sin Keycloak).
@@ -35,6 +40,7 @@ class MemoryAuthSession extends AuthSession {
   bool _demo;
   String? _token;
   String? _userId;
+  String? _sessionMessage;
   Future<String?> Function()? onRefresh;
 
   @override
@@ -47,6 +53,17 @@ class MemoryAuthSession extends AuthSession {
   String? get userId => _loggedIn ? _userId : null;
 
   @override
+  String? get sessionMessage => _sessionMessage;
+
+  @override
+  void clearSessionMessage() {
+    if (_sessionMessage != null) {
+      _sessionMessage = null;
+      notifyListeners();
+    }
+  }
+
+  @override
   Future<void> restore() async {}
 
   @override
@@ -55,6 +72,7 @@ class MemoryAuthSession extends AuthSession {
     _demo = false;
     _token = 'test-access-token';
     _userId ??= 'test-user';
+    _sessionMessage = null;
     notifyListeners();
   }
 
@@ -64,6 +82,7 @@ class MemoryAuthSession extends AuthSession {
     _demo = true;
     _token = 'demo-token';
     _userId = _userId ?? 'demo-user';
+    _sessionMessage = null;
     notifyListeners();
   }
 
@@ -99,5 +118,10 @@ class MemoryAuthSession extends AuthSession {
 
   void setUserId(String? userId) {
     _userId = userId;
+  }
+
+  void setSessionMessage(String? message) {
+    _sessionMessage = message;
+    notifyListeners();
   }
 }

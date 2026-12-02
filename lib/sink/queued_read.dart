@@ -8,6 +8,7 @@ class QueuedRead {
     required this.antenna,
     required this.readAt,
     required this.warehouseId,
+    this.userId,
     this.tid,
     this.attempts = 0,
     this.nextRetryAt,
@@ -25,6 +26,9 @@ class QueuedRead {
   final int antenna;
   final DateTime readAt;
   final String warehouseId;
+
+  /// `sub` del usuario propietario de la lectura (P8). Nunca se envía con otra sesión.
+  final String? userId;
   int attempts;
   DateTime? nextRetryAt;
   String? idempotencyKey;
@@ -44,6 +48,7 @@ class QueuedRead {
     required String warehouseId,
     required String clientReadId,
     String? locationId,
+    String? userId,
   }) {
     return QueuedRead(
       clientReadId: clientReadId,
@@ -53,6 +58,7 @@ class QueuedRead {
       antenna: read.antenna,
       readAt: read.timestamp,
       warehouseId: warehouseId,
+      userId: userId,
       locationId: locationId,
     );
   }
@@ -65,6 +71,7 @@ class QueuedRead {
         'antenna': antenna,
         'read_at': readAt.toIso8601String(),
         'warehouse_id': warehouseId,
+        if (userId != null && userId!.isNotEmpty) 'user_id': userId,
         'attempts': attempts,
         if (nextRetryAt != null) 'next_retry_at': nextRetryAt!.toIso8601String(),
         if (idempotencyKey != null) 'idempotency_key': idempotencyKey,
@@ -83,6 +90,7 @@ class QueuedRead {
       antenna: (json['antenna'] as num?)?.toInt() ?? 1,
       readAt: DateTime.tryParse('${json['read_at']}') ?? DateTime.now(),
       warehouseId: '${json['warehouse_id']}',
+      userId: json['user_id'] as String?,
       attempts: (json['attempts'] as num?)?.toInt() ?? 0,
       nextRetryAt: json['next_retry_at'] == null
           ? null

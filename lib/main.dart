@@ -55,6 +55,7 @@ Future<AppController> createProductionController() async {
     api: HttpReadsApi(config: config),
     queue: queue,
     tokenProvider: auth.accessToken,
+    userIdProvider: () => auth.userId,
     tokenRefresher: auth.refreshAccessToken,
     warehouseIdProvider: () => currentWarehouse?.id,
     locationIdProvider: () => currentLocation?.id,

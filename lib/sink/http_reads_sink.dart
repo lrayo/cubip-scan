@@ -17,6 +17,7 @@ typedef TokenRefresher = Future<String?> Function();
 typedef WarehouseIdProvider = String? Function();
 typedef ReaderIdProvider = String? Function();
 typedef LocationIdProvider = String? Function();
+typedef SinkUserIdProvider = String? Function();
 typedef Clock = DateTime Function();
 typedef IdGenerator = String Function();
 
@@ -31,6 +32,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
     required WarehouseIdProvider warehouseIdProvider,
     required ReaderIdProvider readerIdProvider,
     LocationIdProvider? locationIdProvider,
+    SinkUserIdProvider? userIdProvider,
     TokenRefresher? tokenRefresher,
     Clock clock = DateTime.now,
     IdGenerator? idGenerator,
@@ -41,6 +43,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
         _warehouseIdProvider = warehouseIdProvider,
         _readerIdProvider = readerIdProvider,
         _locationIdProvider = locationIdProvider ?? (() => null),
+        _userIdProvider = userIdProvider,
         _tokenRefresher = tokenRefresher,
         _clock = clock,
         _idGenerator = idGenerator ?? const Uuid().v4;
@@ -51,6 +54,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
   final WarehouseIdProvider _warehouseIdProvider;
   final ReaderIdProvider _readerIdProvider;
   final LocationIdProvider _locationIdProvider;
+  final SinkUserIdProvider? _userIdProvider;
   final TokenRefresher? _tokenRefresher;
   final Clock _clock;
   final IdGenerator _idGenerator;
@@ -64,8 +68,10 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
   @override
   Listenable get listenable => this;
 
+  String? get _scopedUserId => _userIdProvider == null ? null : (_userIdProvider() ?? '');
+
   @override
-  int get pendingCount => _queue.length;
+  int get pendingCount => _userIdProvider == null ? _queue.length : _queue.lengthForUser(_scopedUserId);
 
   @override
   int get sentCount => _sentCount;
@@ -97,6 +103,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
         warehouseId: warehouseId,
         clientReadId: id,
         locationId: _locationIdProvider(),
+        userId: _userIdProvider?.call(),
       ),
     );
     notifyListeners();
@@ -109,7 +116,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
     notifyListeners();
     try {
       while (!_paused) {
-        final batch = await _queue.ready(now: _clock(), limit: maxBatchSize);
+        final batch = await _queue.ready(now: _clock(), limit: maxBatchSize, userId: _scopedUserId);
         if (batch.isEmpty) return;
         var token = await _tokenProvider();
         if (token == null || token.isEmpty) {
@@ -206,7 +213,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
 
   /// Desbloquea lecturas retenidas por un error previo (p. ej. 404/422) y reintenta enviarlas.
   Future<void> retryBlocked() async {
-    final pending = await _queue.pending();
+    final pending = await _queue.pending(userId: _scopedUserId);
     for (final item in pending) {
       item.blocked = false;
       item.blockReason = null;
@@ -223,7 +230,7 @@ class HttpReadsSink extends ChangeNotifier implements TrackingReadsSink {
 
   /// Descarta las lecturas pendientes de la cola local sin enviarlas al servidor.
   Future<void> clearPending() async {
-    final pending = await _queue.pending();
+    final pending = await _queue.pending(userId: _scopedUserId);
     if (pending.isNotEmpty) {
       await _queue.remove(pending.map((item) => item.clientReadId));
     }
