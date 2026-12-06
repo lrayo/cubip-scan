@@ -1071,22 +1071,37 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setIssuer(String value) async {
-    config.setIssuer(value);
-    notifyListeners();
+    final next = config.issuerOverrideFor(value);
+    if (next == config.issuer) return;
+    await _retargetServer(() => config.setIssuer(value));
   }
 
   Future<void> setApiBaseUrl(String value) async {
-    config.setApiBaseUrl(value);
-    notifyListeners();
+    final next = value.trim();
+    if (next == config.apiBaseUrl.trim()) return;
+    await _retargetServer(() => config.setApiBaseUrl(next));
   }
 
   Future<void> setKeycloakUrl(String value) async {
-    config.setKeycloakUrl(value);
-    notifyListeners();
+    final next = value.trim();
+    if (next == config.keycloakUrl.trim()) return;
+    await _retargetServer(() => config.setKeycloakUrl(next));
   }
 
   Future<void> setRealm(String value) async {
-    config.setRealm(value);
+    final next = value.trim();
+    if (next == config.realm.trim()) return;
+    await _retargetServer(() => config.setRealm(next));
+  }
+
+  /// Borra los tokens del servidor actual y solo después aplica el cambio.
+  Future<void> _retargetServer(void Function() apply) async {
+    if (auth.isLoggedIn) {
+      await logout();
+    } else {
+      await auth.discardStoredSession();
+    }
+    apply();
     notifyListeners();
   }
 

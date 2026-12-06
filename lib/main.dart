@@ -10,7 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'auth/app_auth_session.dart';
 import 'auth/permissions.dart';
 import 'catalog/catalog_api.dart';
-import 'config/app_config.dart';
+import 'config/server_bootstrap.dart';
+import 'config/server_env.dart';
 import 'inventory/pending_receipt.dart';
 import 'inventory/receipt_api.dart';
 import 'screens/app_gate.dart';
@@ -33,11 +34,22 @@ Future<void> main() async {
 
 Future<AppController> createProductionController() async {
   final prefs = await SharedPreferences.getInstance();
-  final config = AppConfig(
-    issuer: prefs.getString('cubip.issuer') ?? '',
-    apiBaseUrl: prefs.getString('cubip.apiBase') ?? AppConfig.defaultApiBaseUrl,
-    keycloakUrl: prefs.getString('cubip.keycloak') ?? AppConfig.defaultKeycloakUrl,
-    realm: prefs.getString('cubip.realm') ?? AppConfig.defaultRealm,
+  final dir = await getApplicationSupportDirectory();
+  final permissionsCache = FilePermissionsCache(Directory('${dir.path}/permissions'));
+  final config = await loadAppConfig(
+    stored: StoredServerPrefs(
+      issuer: prefs.getString('cubip.issuer'),
+      apiBase: prefs.getString('cubip.apiBase'),
+      keycloak: prefs.getString('cubip.keycloak'),
+      realm: prefs.getString('cubip.realm'),
+    ),
+    writePrefs: (next) async {
+      await prefs.setString('cubip.issuer', next.issuer);
+      await prefs.setString('cubip.apiBase', next.apiBaseUrl);
+      await prefs.setString('cubip.keycloak', next.keycloakUrl);
+      await prefs.setString('cubip.realm', next.realm);
+    },
+    permissionsCache: permissionsCache,
   );
   config.addListener(() {
     unawaited(prefs.setString('cubip.issuer', config.issuer));
@@ -47,7 +59,6 @@ Future<AppController> createProductionController() async {
   });
   final auth = AppAuthSession(config: config);
   await auth.restore();
-  final dir = await getApplicationSupportDirectory();
   final queue = FileOfflineQueue(File('${dir.path}/rfid_reads_queue.json'));
   await queue.load();
   Warehouse? currentWarehouse;

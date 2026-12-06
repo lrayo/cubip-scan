@@ -9,6 +9,10 @@ abstract class AuthSession extends ChangeNotifier {
   Future<void> login();
   Future<void> loginDemo();
   Future<void> logout();
+
+  /// Borra tokens guardados sin llamar a la red. Si no hay almacén, no hace nada.
+  Future<void> discardStoredSession() async {}
+
   Future<String?> accessToken();
 
   /// Fuerza un refresh del access token. Devuelve el nuevo token o null.

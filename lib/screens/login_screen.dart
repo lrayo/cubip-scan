@@ -1,12 +1,20 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../config/server_env.dart';
 import '../state/app_controller.dart';
 import '../theme/cubip_theme.dart';
 
 class LoginScreen extends StatelessWidget {
-  const LoginScreen({super.key, required this.controller});
+  const LoginScreen({
+    super.key,
+    required this.controller,
+    this.serverPolicy = ServerConfigPolicy.releaseDefault,
+    this.environmentName,
+  });
 
   final AppController controller;
+  final ServerConfigPolicy serverPolicy;
+  final String? environmentName;
 
   @override
   Widget build(BuildContext context) {
@@ -64,14 +72,24 @@ class LoginScreen extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 32),
-                const Text(
-                  'Si tu empresa usa otro servidor, puedes configurarlo más adelante en Ajustes.',
-                  style: TextStyle(color: CubipColors.muted, height: 1.4),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 8),
+                if (!serverPolicy.locked) ...[
+                  const Text(
+                    'Si tu empresa usa otro servidor, puedes configurarlo más adelante en Ajustes.',
+                    style: TextStyle(color: CubipColors.muted, height: 1.4),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 Text(
-                  'Servidor: ${controller.config.trimmedIssuer}',
+                  loginServerLabel(
+                    issuer: controller.config.trimmedIssuer,
+                    policy: serverPolicy,
+                    environmentName: environmentName ??
+                        (serverPolicy.locked
+                            ? ServerEnvironment.current().name
+                            : ''),
+                  ),
+                  key: const Key('login-server'),
                   style: const TextStyle(
                     color: CubipColors.muted,
                     fontSize: 12,

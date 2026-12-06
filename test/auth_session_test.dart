@@ -121,6 +121,7 @@ void main() {
     final jwt = _fakeJwt('user-a');
     await store.write('cubip.oidc.access', jwt);
     await store.write('cubip.oidc.refresh', 'rt-1');
+    await store.write(AppAuthSession.tokenIssuerKey, AppConfig().trimmedIssuer);
     await store.write(
       'cubip.oidc.expiry',
       now.add(const Duration(seconds: 30)).toIso8601String(),
@@ -167,6 +168,7 @@ void main() {
     );
     await store.write('cubip.oidc.access', _fakeJwt('user-a'));
     await store.write('cubip.oidc.refresh', 'rt-expired');
+    await store.write(AppAuthSession.tokenIssuerKey, AppConfig().trimmedIssuer);
     await store.write(
       'cubip.oidc.expiry',
       now.add(const Duration(minutes: 5)).toIso8601String(),
@@ -195,6 +197,7 @@ void main() {
     );
     await store.write('cubip.oidc.access', _fakeJwt('user-a'));
     await store.write('cubip.oidc.refresh', 'rt-1');
+    await store.write(AppAuthSession.tokenIssuerKey, AppConfig().trimmedIssuer);
     await store.write(
       'cubip.oidc.expiry',
       now.subtract(const Duration(minutes: 1)).toIso8601String(),
@@ -223,6 +226,7 @@ void main() {
     );
     await store.write('cubip.oidc.access', _fakeJwt('user-a'));
     await store.write('cubip.oidc.refresh', 'rt-bad');
+    await store.write(AppAuthSession.tokenIssuerKey, AppConfig().trimmedIssuer);
     await store.write(
       'cubip.oidc.expiry',
       now.subtract(const Duration(minutes: 5)).toIso8601String(),
@@ -283,6 +287,7 @@ void main() {
     );
     await store.write('cubip.oidc.access', _fakeJwt('user-a'));
     await store.write('cubip.oidc.id_token', 'id-token-offline');
+    await store.write(AppAuthSession.tokenIssuerKey, AppConfig().trimmedIssuer);
     await session.restore();
 
     await session.logout();
@@ -371,5 +376,161 @@ void main() {
     expect(controller.knownEpcs, isEmpty);
     expect(controller.receiptMessage, isNull);
     expect(controller.receiptError, isNull);
+  });
+
+  test('issuer distinto al guardado borra la sesión sin llamar a token()', () async {
+    final now = DateTime.utc(2026, 12, 2, 12, 0, 0);
+    final store = _MemoryTokenStore();
+    final config = AppConfig();
+    final fakeAuth = _FakeFlutterAppAuth(
+      onToken: (_) async => TokenResponse(
+        _fakeJwt('user-a'),
+        'rt-2',
+        now.add(const Duration(minutes: 5)),
+        null,
+        'Bearer',
+        const ['openid'],
+        null,
+      ),
+    );
+    final session = AppAuthSession(
+      config: config,
+      appAuth: fakeAuth,
+      tokenStore: store,
+      clock: () => now,
+    );
+    await store.write('cubip.oidc.access', _fakeJwt('user-a'));
+    await store.write('cubip.oidc.refresh', 'rt-1');
+    await store.write(AppAuthSession.tokenIssuerKey, config.trimmedIssuer);
+    await store.write(
+      'cubip.oidc.expiry',
+      now.add(const Duration(minutes: 5)).toIso8601String(),
+    );
+    await session.restore();
+    expect(session.isLoggedIn, isTrue);
+
+    config.setIssuer('https://evil.example/realms/wms-realm');
+    final refreshed = await session.refreshAccessToken();
+
+    expect(refreshed, isNull);
+    expect(fakeAuth.tokenCalls, 0);
+    expect(session.isLoggedIn, isFalse);
+    expect(store.values, isEmpty);
+    expect(session.sessionMessage, sessionExpiredNotice);
+  });
+
+  test('sesión sin issuer guardado pide iniciar sesión y no llama a token()', () async {
+    final store = _MemoryTokenStore();
+    final fakeAuth = _FakeFlutterAppAuth(
+      onToken: (_) async => throw StateError('no debería llamarse'),
+    );
+    final session = AppAuthSession(
+      config: AppConfig(),
+      appAuth: fakeAuth,
+      tokenStore: store,
+    );
+    await store.write('cubip.oidc.access', _fakeJwt('user-a'));
+    await store.write('cubip.oidc.refresh', 'rt-1');
+
+    await session.restore();
+
+    expect(session.isLoggedIn, isFalse);
+    expect(fakeAuth.tokenCalls, 0);
+    expect(store.values, isEmpty);
+    expect(session.sessionMessage, sessionExpiredNotice);
+  });
+
+  test('cambiar API, Keycloak, realm o issuer cierra la sesión antes de aplicar el valor', () async {
+    final now = DateTime.utc(2026, 12, 2, 12, 0, 0);
+    final store = _MemoryTokenStore();
+    final config = AppConfig();
+    final fakeAuth = _FakeFlutterAppAuth(
+      onAuthorize: (_) async => AuthorizationTokenResponse(
+        _fakeJwt('user-a'),
+        'rt-new',
+        now.add(const Duration(minutes: 10)),
+        'id-new',
+        'Bearer',
+        const ['openid'],
+        null,
+        null,
+      ),
+    );
+    final session = AppAuthSession(
+      clock: () => now,
+      config: config,
+      appAuth: fakeAuth,
+      tokenStore: store,
+    );
+    await store.write('cubip.oidc.access', _fakeJwt('user-a'));
+    await store.write('cubip.oidc.refresh', 'rt-1');
+    await store.write('cubip.oidc.id_token', 'id-1');
+    await store.write(AppAuthSession.tokenIssuerKey, config.trimmedIssuer);
+    await session.restore();
+    final controller = AppController(
+      auth: session,
+      config: config,
+      platformClient: DemoRfidClient(),
+      demoClient: DemoRfidClient(),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.setApiBaseUrl('https://evil.example');
+    expect(controller.isLoggedIn, isFalse);
+    expect(store.values, isEmpty);
+    expect(fakeAuth.tokenCalls, 0);
+    expect(config.trimmedApiBase, 'https://evil.example');
+    expect(fakeAuth.endSessionCalls, 1);
+    expect(fakeAuth.lastEndSessionRequest?.issuer, 'https://auth.cubip.app/realms/wms-realm');
+
+    await session.login();
+    expect(store.values, isNotEmpty);
+    await controller.setKeycloakUrl('https://auth.evil.example');
+    expect(controller.isLoggedIn, isFalse);
+    expect(store.values, isEmpty);
+    expect(config.keycloakUrl, 'https://auth.evil.example');
+
+    await session.login();
+    await controller.setRealm('otro');
+    expect(controller.isLoggedIn, isFalse);
+    expect(config.realm, 'otro');
+
+    await session.login();
+    await controller.setIssuer('https://issuer.evil.example/realms/otro');
+    expect(controller.isLoggedIn, isFalse);
+    expect(config.issuer, 'https://issuer.evil.example/realms/otro');
+
+    await controller.setApiBaseUrl('https://evil.example');
+    expect(controller.isLoggedIn, isFalse);
+  });
+
+  test('cambiar la API sin sesión activa borra el refresh token y no llama a la red', () async {
+    final store = _MemoryTokenStore();
+    final config = AppConfig();
+    final fakeAuth = _FakeFlutterAppAuth(
+      onToken: (_) async => throw StateError('no debería llamarse'),
+    );
+    final session = AppAuthSession(
+      config: config,
+      appAuth: fakeAuth,
+      tokenStore: store,
+    );
+    await store.write('cubip.oidc.refresh', 'rt-dormant');
+    await store.write(AppAuthSession.tokenIssuerKey, config.trimmedIssuer);
+    expect(session.isLoggedIn, isFalse);
+    final controller = AppController(
+      auth: session,
+      config: config,
+      platformClient: DemoRfidClient(),
+      demoClient: DemoRfidClient(),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.setApiBaseUrl('https://evil.example');
+
+    expect(store.values, isEmpty);
+    expect(fakeAuth.tokenCalls, 0);
+    expect(fakeAuth.endSessionCalls, 0);
+    expect(config.trimmedApiBase, 'https://evil.example');
   });
 }

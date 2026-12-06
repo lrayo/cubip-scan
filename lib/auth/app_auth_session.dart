@@ -55,10 +55,26 @@ class AppAuthSession extends AuthSession {
             FlutterSecureTokenStore(storage ?? const FlutterSecureStorage()),
         _clock = clock;
 
-  static const _kAccess = 'cubip.oidc.access';
-  static const _kRefresh = 'cubip.oidc.refresh';
-  static const _kIdToken = 'cubip.oidc.id_token';
-  static const _kExpiry = 'cubip.oidc.expiry';
+  static const tokenAccessKey = 'cubip.oidc.access';
+  static const tokenRefreshKey = 'cubip.oidc.refresh';
+  static const tokenIdKey = 'cubip.oidc.id_token';
+  static const tokenExpiryKey = 'cubip.oidc.expiry';
+  static const tokenIssuerKey = 'cubip.oidc.issuer';
+
+  static const _kAccess = tokenAccessKey;
+  static const _kRefresh = tokenRefreshKey;
+  static const _kIdToken = tokenIdKey;
+  static const _kExpiry = tokenExpiryKey;
+  static const _kIssuer = tokenIssuerKey;
+
+  /// Borra los tokens sin llamar a ningún servidor.
+  static Future<void> wipeStore(SecureTokenStore store) async {
+    await store.delete(tokenAccessKey);
+    await store.delete(tokenRefreshKey);
+    await store.delete(tokenIdKey);
+    await store.delete(tokenExpiryKey);
+    await store.delete(tokenIssuerKey);
+  }
 
   final AppConfig _config;
   final FlutterAppAuth _appAuth;
@@ -71,6 +87,7 @@ class AppAuthSession extends AuthSession {
   String? _userId;
   String? _sessionMessage;
   Future<String?>? _inFlightRefresh;
+  int _epoch = 0;
 
   @override
   bool get isLoggedIn => _loggedIn;
@@ -100,6 +117,11 @@ class AppAuthSession extends AuthSession {
       _loggedIn = false;
       _userId = null;
       notifyListeners();
+      return;
+    }
+    final boundIssuer = await _store.read(_kIssuer);
+    if (boundIssuer == null || boundIssuer != _config.trimmedIssuer) {
+      await _clearLocalSession(message: sessionExpiredNotice);
       return;
     }
     _expiry = expiryRaw == null ? null : DateTime.tryParse(expiryRaw);
@@ -155,6 +177,9 @@ class AppAuthSession extends AuthSession {
     _userId = 'demo-user';
     notifyListeners();
   }
+
+  @override
+  Future<void> discardStoredSession() => wipeStore(_store);
 
   @override
   Future<void> logout() async {
@@ -233,6 +258,13 @@ class AppAuthSession extends AuthSession {
     required bool forceLogoutIfNoRefreshToken,
   }) async {
     if (_demo) return 'demo-token';
+    final epoch = _epoch;
+    final boundIssuer = await _store.read(_kIssuer);
+    if (epoch != _epoch) return null;
+    if (boundIssuer == null || boundIssuer != _config.trimmedIssuer) {
+      await _clearLocalSession(message: sessionExpiredNotice);
+      return null;
+    }
     final refresh = await _store.read(_kRefresh);
     if (refresh == null || refresh.isEmpty || _config.trimmedIssuer.isEmpty) {
       if (forceLogoutIfNoRefreshToken) {
@@ -251,6 +283,7 @@ class AppAuthSession extends AuthSession {
           allowInsecureConnections: _config.allowInsecureConnections,
         ),
       );
+      if (epoch != _epoch) return null;
       if (result.accessToken == null || result.accessToken!.isEmpty) {
         await _clearLocalSession(message: sessionExpiredNotice);
         return null;
@@ -337,10 +370,9 @@ class AppAuthSession extends AuthSession {
   }
 
   Future<void> _clearLocalSession({String? message}) async {
-    await _store.delete(_kAccess);
-    await _store.delete(_kRefresh);
-    await _store.delete(_kIdToken);
-    await _store.delete(_kExpiry);
+    _epoch++;
+    _inFlightRefresh = null;
+    await wipeStore(_store);
     _expiry = null;
     _loggedIn = false;
     _demo = false;
@@ -369,5 +401,6 @@ class AppAuthSession extends AuthSession {
     if (expiry != null) {
       await _store.write(_kExpiry, expiry.toIso8601String());
     }
+    await _store.write(_kIssuer, _config.trimmedIssuer);
   }
 }
