@@ -1094,10 +1094,12 @@ class AppController extends ChangeNotifier {
     await _retargetServer(() => config.setRealm(next));
   }
 
-  /// Cierra la sesión con el servidor actual y solo después aplica el cambio.
+  /// Borra los tokens del servidor actual y solo después aplica el cambio.
   Future<void> _retargetServer(void Function() apply) async {
     if (auth.isLoggedIn) {
       await logout();
+    } else {
+      await auth.discardStoredSession();
     }
     apply();
     notifyListeners();

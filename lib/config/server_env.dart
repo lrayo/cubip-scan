@@ -3,58 +3,78 @@ import 'package:flutter/foundation.dart';
 import 'app_config.dart';
 import 'lan_url.dart';
 
-/// Política de la sección de servidor. En release queda bloqueada (`kReleaseMode`).
+/// Política de la sección de servidor. Bloqueada en release y en profile (`!kDebugMode`).
 class ServerConfigPolicy {
   const ServerConfigPolicy({required this.locked});
 
-  /// La que usa la app: bloqueada solo en la build de release.
+  /// La que usa la app: bloqueada en toda build que no sea debug.
   static const ServerConfigPolicy releaseDefault =
-      ServerConfigPolicy(locked: kReleaseMode);
+      ServerConfigPolicy(locked: !kDebugMode);
+
+  /// Profile cuenta como bloqueada: no es debug.
+  static bool lockedFor({required bool debugMode}) => !debugMode;
 
   final bool locked;
 }
 
-/// Hosts compilados en la APK. Prod y staging; cualquier otro nombre falla al arrancar.
+/// Hosts de un solo entorno, el de `CUBIP_ENV` al compilar.
 class ServerEnvironment {
   const ServerEnvironment._(this.name, this.endpoints);
 
   final String name;
   final ServerEndpoints endpoints;
 
-  static const ServerEnvironment prod = ServerEnvironment._(
-    'prod',
-    ServerEndpoints(
-      apiBaseUrl: 'https://api.cubip.app',
-      keycloakUrl: 'https://auth.cubip.app',
-      realm: 'wms-realm',
-    ),
-  );
+  static const String _raw =
+      String.fromEnvironment('CUBIP_ENV', defaultValue: 'prod');
 
-  /// Hosts confirmados por Puerto (informes/atlas-app-sec-01.md §2).
-  /// La API cuelga de /api/* en el mismo host que la web.
-  static const ServerEnvironment staging = ServerEnvironment._(
-    'staging',
-    ServerEndpoints(
-      apiBaseUrl: 'https://staging.cubip.app',
-      keycloakUrl: 'https://auth-staging.cubip.app',
-      realm: 'wms-realm',
-    ),
-  );
+  /// Solo el entorno compilado. El otro brazo no forma parte de la constante.
+  static const ServerEndpoints compiledEndpoints = _raw == 'staging'
+      ? ServerEndpoints(
+          apiBaseUrl: 'https://staging.cubip.app',
+          keycloakUrl: 'https://auth-staging.cubip.app',
+          realm: 'wms-realm',
+        )
+      : ServerEndpoints(
+          apiBaseUrl: 'https://api.cubip.app',
+          keycloakUrl: 'https://auth.cubip.app',
+          realm: 'wms-realm',
+        );
 
-  static ServerEnvironment current() => ServerEnvironment.parse(
-        const String.fromEnvironment('CUBIP_ENV', defaultValue: 'prod'),
+  static ServerEnvironment current() {
+    final name = _raw.trim().isEmpty ? 'prod' : _raw.trim();
+    if (name != 'prod' && name != 'staging') {
+      throw StateError(
+        'CUBIP_ENV=$name no es un entorno conocido. Usa prod o staging.',
       );
+    }
+    return ServerEnvironment._(name, compiledEndpoints);
+  }
 
+  /// Para pruebas. La app usa [current], así que el otro entorno no entra en la APK.
   factory ServerEnvironment.parse(String raw) {
     final name = raw.trim().isEmpty ? 'prod' : raw.trim();
     switch (name) {
       case 'prod':
-        return prod;
+        return const ServerEnvironment._(
+          'prod',
+          ServerEndpoints(
+            apiBaseUrl: 'https://api.cubip.app',
+            keycloakUrl: 'https://auth.cubip.app',
+            realm: 'wms-realm',
+          ),
+        );
       case 'staging':
-        return staging;
+        return const ServerEnvironment._(
+          'staging',
+          ServerEndpoints(
+            apiBaseUrl: 'https://staging.cubip.app',
+            keycloakUrl: 'https://auth-staging.cubip.app',
+            realm: 'wms-realm',
+          ),
+        );
       default:
         throw StateError(
-          'CUBIP_ENV=$name no es un entorno conocido. Usa prod.',
+          'CUBIP_ENV=$name no es un entorno conocido. Usa prod o staging.',
         );
     }
   }

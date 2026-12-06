@@ -29,8 +29,10 @@ String _jwt(String sub) {
 }
 
 void main() {
-  test('la política de release sigue a kReleaseMode', () {
-    expect(ServerConfigPolicy.releaseDefault.locked, kReleaseMode);
+  test('la política bloquea profile y release, no debug', () {
+    expect(ServerConfigPolicy.releaseDefault.locked, !kDebugMode);
+    expect(ServerConfigPolicy.lockedFor(debugMode: false), isTrue);
+    expect(ServerConfigPolicy.lockedFor(debugMode: true), isFalse);
   });
 
   test('CUBIP_ENV vacío es prod, staging usa los hosts confirmados y otro valor falla', () {
@@ -44,6 +46,10 @@ void main() {
     expect(staging.endpoints.keycloakUrl, 'https://auth-staging.cubip.app');
     expect(staging.endpoints.realm, 'wms-realm');
     expect(staging.endpoints.issuer, 'https://auth-staging.cubip.app/realms/wms-realm');
+    expect(ServerEnvironment.current().name, 'prod');
+    expect(ServerEnvironment.current().endpoints.apiBaseUrl, 'https://api.cubip.app');
+    expect(ServerEnvironment.compiledEndpoints.apiBaseUrl, 'https://api.cubip.app');
+    expect(ServerEnvironment.compiledEndpoints.keycloakUrl, 'https://auth.cubip.app');
   });
 
   test('en release una preferencia ajena vuelve a prod y borra la sesión', () async {
@@ -68,7 +74,7 @@ void main() {
       ),
       writePrefs: (next) async => written = next,
       policy: const ServerConfigPolicy(locked: true),
-      environment: ServerEnvironment.prod,
+      environment: ServerEnvironment.parse('prod'),
       tokenStore: store,
       permissionsCache: cache,
     );
@@ -86,7 +92,7 @@ void main() {
   test('preferencias que ya son las de prod no borran la sesión', () {
     final resolution = resolveServerConfig(
       policy: const ServerConfigPolicy(locked: true),
-      environment: ServerEnvironment.prod,
+      environment: ServerEnvironment.parse('prod'),
       stored: const StoredServerPrefs(
         issuer: '',
         apiBase: 'https://api.cubip.app',
@@ -102,7 +108,7 @@ void main() {
   test('en desarrollo se conservan las preferencias', () {
     final resolution = resolveServerConfig(
       policy: const ServerConfigPolicy(locked: false),
-      environment: ServerEnvironment.prod,
+      environment: ServerEnvironment.parse('prod'),
       stored: const StoredServerPrefs(
         apiBase: 'http://192.168.1.10:8080',
         keycloak: 'http://192.168.1.10:8081',

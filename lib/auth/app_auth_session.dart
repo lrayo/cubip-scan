@@ -179,6 +179,9 @@ class AppAuthSession extends AuthSession {
   }
 
   @override
+  Future<void> discardStoredSession() => wipeStore(_store);
+
+  @override
   Future<void> logout() async {
     final wasDemo = _demo;
     final idToken = await _store.read(_kIdToken);

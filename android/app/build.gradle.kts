@@ -117,6 +117,15 @@ android {
                 "proguard-rules.pro",
             )
         }
+        // Flutter crea profile como copia de debug. Sin esto, el APK de profile
+        // se firma con la clave de depuración.
+        getByName("profile") {
+            if (signing != null) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = null
+            }
+        }
     }
 }
 
@@ -131,10 +140,13 @@ flutter {
 }
 
 gradle.taskGraph.whenReady {
-    val wantsRelease = allTasks.any { it.name.contains("Release") }
-    if (wantsRelease && releaseSigning == null) {
+    val wantsDistributable = allTasks.any { task ->
+        val name = task.name
+        name.contains("Release") || name.contains("Profile")
+    }
+    if (wantsDistributable && releaseSigning == null) {
         throw GradleException(
-            "La build de release exige un keystore externo (android/key.properties o las variables CUBIP_UPLOAD_STORE_FILE, CUBIP_UPLOAD_STORE_PASSWORD, CUBIP_UPLOAD_KEY_ALIAS y CUBIP_UPLOAD_KEY_PASSWORD). No se firma con la clave de depuración.",
+            "La build de release o profile exige un keystore externo (android/key.properties o las variables CUBIP_UPLOAD_STORE_FILE, CUBIP_UPLOAD_STORE_PASSWORD, CUBIP_UPLOAD_KEY_ALIAS y CUBIP_UPLOAD_KEY_PASSWORD). No se firma con la clave de depuración.",
         )
     }
 }

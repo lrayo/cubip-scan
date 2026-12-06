@@ -503,4 +503,34 @@ void main() {
     await controller.setApiBaseUrl('https://evil.example');
     expect(controller.isLoggedIn, isFalse);
   });
+
+  test('cambiar la API sin sesión activa borra el refresh token y no llama a la red', () async {
+    final store = _MemoryTokenStore();
+    final config = AppConfig();
+    final fakeAuth = _FakeFlutterAppAuth(
+      onToken: (_) async => throw StateError('no debería llamarse'),
+    );
+    final session = AppAuthSession(
+      config: config,
+      appAuth: fakeAuth,
+      tokenStore: store,
+    );
+    await store.write('cubip.oidc.refresh', 'rt-dormant');
+    await store.write(AppAuthSession.tokenIssuerKey, config.trimmedIssuer);
+    expect(session.isLoggedIn, isFalse);
+    final controller = AppController(
+      auth: session,
+      config: config,
+      platformClient: DemoRfidClient(),
+      demoClient: DemoRfidClient(),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.setApiBaseUrl('https://evil.example');
+
+    expect(store.values, isEmpty);
+    expect(fakeAuth.tokenCalls, 0);
+    expect(fakeAuth.endSessionCalls, 0);
+    expect(config.trimmedApiBase, 'https://evil.example');
+  });
 }

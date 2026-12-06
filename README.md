@@ -39,7 +39,7 @@ El APK de depuración (flavor `demo`) queda en `build/app/outputs/flutter-apk/`.
 
 ## Compilar el APK de entrega (release, arm64)
 
-La release no se firma con la clave de depuración. Si faltan el keystore o sus datos, la build falla. El keystore lo crea y guarda quien publica la app, fuera del repositorio. `key.properties`, `*.jks` y `*.keystore` están en `.gitignore`.
+Ni release ni profile se firman con la clave de depuración. Si faltan el keystore o sus datos, esas builds fallan. Debug sí puede usar la clave de depuración. El keystore lo crea y guarda quien publica la app, fuera del repositorio. `key.properties`, `*.jks` y `*.keystore` están en `.gitignore`.
 
 Crea el keystore una sola vez, en una ruta que no esté dentro del repo:
 
@@ -58,7 +58,7 @@ keyPassword=<contraseña de la clave>
 
 También valen las variables de entorno `CUBIP_UPLOAD_STORE_FILE`, `CUBIP_UPLOAD_STORE_PASSWORD`, `CUBIP_UPLOAD_KEY_ALIAS` y `CUBIP_UPLOAD_KEY_PASSWORD`. Si están definidas, tienen prioridad sobre el archivo.
 
-El entorno de servidor va compilado. `CUBIP_ENV=prod` (el valor por defecto) usa `https://api.cubip.app`, `https://auth.cubip.app` y el realm `wms-realm`. `CUBIP_ENV=staging` usa `https://staging.cubip.app` (la API va en `/api/*`), `https://auth-staging.cubip.app` y el mismo realm. Otro valor falla al arrancar. En release no se puede cambiar el servidor desde la app.
+El entorno de servidor va compilado y es uno solo: el de `CUBIP_ENV`. `prod` (el valor por defecto) usa `https://api.cubip.app`, `https://auth.cubip.app` y el realm `wms-realm`. `staging` usa `https://staging.cubip.app` (la API va en `/api/*`), `https://auth-staging.cubip.app` y el mismo realm. Otro valor falla al arrancar. Fuera de debug no se puede cambiar el servidor desde la app.
 
 La redirect OIDC es siempre `com.megadeep.cubipscan:/oauth` (`android/app/build.gradle.kts`, `appAuthRedirectScheme`). Cambiar `CUBIP_APPLICATION_ID` a `com.megadeep.cubipscan.staging` no cambia ese esquema.
 
