@@ -79,14 +79,16 @@ class AppConfig extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Valor que quedaría guardado como sobrescritura del issuer.
+  String issuerOverrideFor(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty || trimTrailingSlash(trimmed) == builtIssuer) return '';
+    return trimmed;
+  }
+
   /// Sobrescribe el issuer. Si coincide con el armado, se limpia la sobrescritura.
   void setIssuer(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty || trimTrailingSlash(trimmed) == builtIssuer) {
-      issuer = '';
-    } else {
-      issuer = trimmed;
-    }
+    issuer = issuerOverrideFor(value);
     notifyListeners();
   }
 }

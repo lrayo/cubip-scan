@@ -39,12 +39,41 @@ El APK de depuración (flavor `demo`) queda en `build/app/outputs/flutter-apk/`.
 
 ## Compilar el APK de entrega (release, arm64)
 
+La release no se firma con la clave de depuración. Si faltan el keystore o sus datos, la build falla. El keystore lo crea y guarda quien publica la app, fuera del repositorio. `key.properties`, `*.jks` y `*.keystore` están en `.gitignore`.
+
+Crea el keystore una sola vez, en una ruta que no esté dentro del repo:
+
 ```bash
-flutter build apk --release --flavor demo --dart-define=APP_FLAVOR=demo --split-per-abi --target-platform android-arm64
-flutter build apk --release --flavor cliente --dart-define=APP_FLAVOR=cliente --split-per-abi --target-platform android-arm64
+keytool -genkeypair -v -keystore <ruta-fuera-del-repo>/cubip-upload.jks -keyalg RSA -keysize 2048 -validity 10000 -alias cubip-upload
 ```
 
-Los APK quedan en `build/app/outputs/flutter-apk/app-demo-arm64-v8a-release.apk` y `app-cliente-arm64-v8a-release.apk`. Esta compilación usa R8/minify y se firma con la clave de depuración si no hay un keystore de cliente. Para el APK final del cliente hace falta un keystore propio. Ambos flavors comparten el `applicationId` `com.megadeep.cubipscan` (sin sufijo). En `demo`, http solo se acepta en la LAN; en `cliente`, se rechaza todo http.
+Escribe `android/key.properties` (no se versiona). `storeFile` puede ser absoluta o relativa a la carpeta `android/`:
+
+```properties
+storeFile=<ruta-fuera-del-repo>/cubip-upload.jks
+storePassword=<contraseña del almacén>
+keyAlias=cubip-upload
+keyPassword=<contraseña de la clave>
+```
+
+También valen las variables de entorno `CUBIP_UPLOAD_STORE_FILE`, `CUBIP_UPLOAD_STORE_PASSWORD`, `CUBIP_UPLOAD_KEY_ALIAS` y `CUBIP_UPLOAD_KEY_PASSWORD`. Si están definidas, tienen prioridad sobre el archivo.
+
+El entorno de servidor va compilado. `CUBIP_ENV=prod` (el valor por defecto) usa `https://api.cubip.app`, `https://auth.cubip.app` y el realm `wms-realm`. `CUBIP_ENV=staging` usa `https://staging.cubip.app` (la API va en `/api/*`), `https://auth-staging.cubip.app` y el mismo realm. Otro valor falla al arrancar. En release no se puede cambiar el servidor desde la app.
+
+La redirect OIDC es siempre `com.megadeep.cubipscan:/oauth` (`android/app/build.gradle.kts`, `appAuthRedirectScheme`). Cambiar `CUBIP_APPLICATION_ID` a `com.megadeep.cubipscan.staging` no cambia ese esquema.
+
+```bash
+flutter build apk --release --flavor demo --dart-define=APP_FLAVOR=demo --dart-define=CUBIP_ENV=prod --split-per-abi --target-platform android-arm64
+flutter build apk --release --flavor cliente --dart-define=APP_FLAVOR=cliente --dart-define=CUBIP_ENV=prod --split-per-abi --target-platform android-arm64
+```
+
+Para una APK de staging, cuando existan los hosts, usa otro `applicationId` para poder instalarla junto a la de producción:
+
+```bash
+flutter build apk --release --flavor cliente --dart-define=APP_FLAVOR=cliente --dart-define=CUBIP_ENV=staging -PCUBIP_APPLICATION_ID=com.megadeep.cubipscan.staging --split-per-abi --target-platform android-arm64
+```
+
+Los APK quedan en `build/app/outputs/flutter-apk/`. La compilación usa R8/minify. En `demo`, http solo se acepta en la LAN y solo fuera de release; en `cliente`, se rechaza todo http. En release, demo y cliente comparten el `applicationId` `com.megadeep.cubipscan`, salvo que pases `CUBIP_APPLICATION_ID`.
 
 ## Pruebas
 

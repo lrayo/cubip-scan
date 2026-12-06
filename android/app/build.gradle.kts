@@ -1,8 +1,54 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+data class ReleaseSigning(
+    val storeFile: File,
+    val storePassword: String,
+    val keyAlias: String,
+    val keyPassword: String,
+)
+
+fun pickSigningValue(envName: String, props: Properties, propName: String): String? {
+    val fromEnv = System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+    if (fromEnv != null) return fromEnv
+    return props.getProperty(propName)?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+fun loadReleaseSigning(): ReleaseSigning? {
+    val props = Properties()
+    val propsFile = rootProject.file("key.properties")
+    if (propsFile.isFile) {
+        FileInputStream(propsFile).use { props.load(it) }
+    }
+    val storePath = pickSigningValue("CUBIP_UPLOAD_STORE_FILE", props, "storeFile")
+    val storePassword = pickSigningValue("CUBIP_UPLOAD_STORE_PASSWORD", props, "storePassword")
+    val keyAlias = pickSigningValue("CUBIP_UPLOAD_KEY_ALIAS", props, "keyAlias")
+    val keyPassword = pickSigningValue("CUBIP_UPLOAD_KEY_PASSWORD", props, "keyPassword")
+    if (storePath == null && storePassword == null && keyAlias == null && keyPassword == null) {
+        return null
+    }
+    if (storePath == null || storePassword == null || keyAlias == null || keyPassword == null) {
+        throw GradleException(
+            "La firma de release está incompleta. Hacen falta storeFile, storePassword, keyAlias y keyPassword en android/key.properties o en las variables CUBIP_UPLOAD_*. No se usa la clave de depuración.",
+        )
+    }
+    val candidate = File(storePath)
+    val storeFile = if (candidate.isAbsolute) candidate else rootProject.file(storePath)
+    if (!storeFile.isFile) {
+        throw GradleException(
+            "No se encuentra el keystore de release. No se usa la clave de depuración.",
+        )
+    }
+    return ReleaseSigning(storeFile, storePassword, keyAlias, keyPassword)
+}
+
+val releaseSigning = loadReleaseSigning()
 
 android {
     namespace = "com.megadeep.cubip_scan"
@@ -27,6 +73,10 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // No depende de applicationId. Con
+        // -PCUBIP_APPLICATION_ID=com.megadeep.cubipscan.staging el esquema
+        // sigue siendo com.megadeep.cubipscan y la redirect sigue siendo
+        // com.megadeep.cubipscan:/oauth. No hace falta registrar otra.
         manifestPlaceholders["appAuthRedirectScheme"] = "com.megadeep.cubipscan"
     }
 
@@ -43,12 +93,23 @@ android {
         }
     }
 
+    val signing = releaseSigning
+    signingConfigs {
+        if (signing != null) {
+            create("release") {
+                storeFile = signing.storeFile
+                storePassword = signing.storePassword
+                keyAlias = signing.keyAlias
+                keyPassword = signing.keyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // No hay keystore de cliente en este entorno: se firma con la clave
-            // de depuración. Para el APK final del cliente hace falta un
-            // keystore propio.
-            signingConfig = signingConfigs.getByName("debug")
+            if (signing != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -67,4 +128,13 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+gradle.taskGraph.whenReady {
+    val wantsRelease = allTasks.any { it.name.contains("Release") }
+    if (wantsRelease && releaseSigning == null) {
+        throw GradleException(
+            "La build de release exige un keystore externo (android/key.properties o las variables CUBIP_UPLOAD_STORE_FILE, CUBIP_UPLOAD_STORE_PASSWORD, CUBIP_UPLOAD_KEY_ALIAS y CUBIP_UPLOAD_KEY_PASSWORD). No se firma con la clave de depuración.",
+        )
+    }
 }

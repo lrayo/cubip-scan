@@ -2,14 +2,20 @@ import 'package:material_ui/material_ui.dart';
 
 import '../config/app_config.dart';
 import '../config/app_flavor.dart';
+import '../config/server_env.dart';
 import '../rfid/frequency.dart';
 import '../state/app_controller.dart';
 import '../theme/cubip_theme.dart';
 
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key, required this.controller});
+  const SettingsScreen({
+    super.key,
+    required this.controller,
+    this.serverPolicy = ServerConfigPolicy.releaseDefault,
+  });
 
   final AppController controller;
+  final ServerConfigPolicy serverPolicy;
 
   Future<void> _handleLogout(BuildContext context) async {
     final pending = controller.totalPendingCount;
@@ -134,8 +140,10 @@ class SettingsScreen extends StatelessWidget {
                   childrenPadding: const EdgeInsets.only(bottom: 8),
                   title: Text('Avanzado', style: titleStyle),
                   children: [
-                    _AdvancedServerSection(controller: controller),
-                    const SizedBox(height: 16),
+                    if (!serverPolicy.locked) ...[
+                      _AdvancedServerSection(controller: controller),
+                      const SizedBox(height: 16),
+                    ],
                     const Text(
                       'FCC índice 3 (902.750–927.250 MHz), canales limitados a 915–928 MHz.',
                       style: TextStyle(color: CubipColors.muted, fontSize: 12),
