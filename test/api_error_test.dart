@@ -132,6 +132,111 @@ void main() {
     );
     expect(idem.kind, ApiErrorKind.conflict);
     expect(idem.message, contains('otros datos'));
+    expect(
+      other.message,
+      'Una o más etiquetas pertenecen a otra bodega. Retíralas del lote e intenta de nuevo.',
+    );
+    expect(
+      idem.message,
+      'Esta operación ya fue registrada con otros datos. Inicia un nuevo registro.',
+    );
+  });
+
+  test('409 RFID_RECEIPT_OVERLAP lee la lista y falla cerrado sin can_acknowledge', () {
+    final withPermission = ApiError.fromResponse(
+      http.Response(
+        jsonEncode({
+          'code': 'RFID_RECEIPT_OVERLAP',
+          'can_acknowledge': true,
+          'overlaps': [
+            {
+              'movement_id': 'mov-1',
+              'movement_number': 'WEB-1',
+              'quantity': 4,
+              'created_at': '2026-12-05T15:04:00Z',
+              'performed_by_name': 'Ana Ruiz',
+              'performed_by': 'sub-secreto',
+            },
+          ],
+        }),
+        409,
+      ),
+      action: 'registrar ingresos en esta bodega',
+    );
+    expect(withPermission.message, rfidReceiptOverlapMessage);
+    expect(withPermission.message, isNot(contains('conflicto con el estado actual')));
+    expect(withPermission.canAcknowledge, isTrue);
+    expect(withPermission.overlaps, hasLength(1));
+    expect(withPermission.overlaps.single.movementId, 'mov-1');
+    expect(withPermission.overlaps.single.movementNumber, 'WEB-1');
+    expect(withPermission.overlaps.single.quantity, '4');
+    expect(withPermission.overlaps.single.performedByName, 'Ana Ruiz');
+    expect(withPermission.toString(), isNot(contains('sub-secreto')));
+
+    final closed = ApiError.fromResponse(
+      http.Response(
+        jsonEncode({
+          'code': 'RFID_RECEIPT_OVERLAP',
+          'overlaps': [],
+        }),
+        409,
+      ),
+      action: 'registrar ingresos en esta bodega',
+    );
+    expect(closed.canAcknowledge, isFalse);
+    expect(closed.overlaps, isEmpty);
+
+    final missingList = ApiError.fromResponse(
+      http.Response(jsonEncode({'code': 'RFID_RECEIPT_OVERLAP'}), 409),
+      action: 'registrar ingresos en esta bodega',
+    );
+    expect(missingList.canAcknowledge, isFalse);
+    expect(missingList.overlaps, isEmpty);
+    expect(missingList.message, rfidReceiptOverlapMessage);
+  });
+
+  test('los códigos de acuse tienen mensaje propio y el 403 genérico no cambia', () {
+    final forbidden = ApiError.fromResponse(
+      http.Response(jsonEncode({'code': 'RFID_OVERLAP_ACK_FORBIDDEN'}), 403),
+      action: 'registrar ingresos en esta bodega',
+    );
+    expect(forbidden.message, rfidOverlapAckForbiddenMessage);
+    expect(forbidden.message, isNot(contains('Tu rol no permite')));
+
+    final otherForbidden = ApiError.fromResponse(
+      http.Response(jsonEncode({'code': 'WAREHOUSE_FORBIDDEN'}), 403),
+      action: 'registrar ingresos en esta bodega',
+    );
+    expect(otherForbidden.message, 'Tu rol no permite registrar ingresos en esta bodega.');
+
+    expect(
+      ApiError.fromResponse(
+        http.Response(jsonEncode({'code': 'RFID_OVERLAP_REASON_REQUIRED'}), 400),
+        action: 'registrar ingresos en esta bodega',
+      ).message,
+      rfidOverlapReasonRequiredMessage,
+    );
+    expect(
+      ApiError.fromResponse(
+        http.Response(jsonEncode({'code': 'RFID_OVERLAP_REASON_INVALID'}), 400),
+        action: 'registrar ingresos en esta bodega',
+      ).message,
+      rfidOverlapReasonInvalidMessage,
+    );
+    expect(
+      ApiError.fromResponse(
+        http.Response(jsonEncode({'code': 'RFID_OVERLAP_ACK_INVALID'}), 400),
+        action: 'registrar ingresos en esta bodega',
+      ).message,
+      rfidOverlapAckInvalidMessage,
+    );
+    expect(
+      ApiError.fromResponse(
+        http.Response(jsonEncode({'code': 'OTHER'}), 400),
+        action: 'registrar ingresos en esta bodega',
+      ).message,
+      'El servidor rechazó la solicitud. Revisa los datos e intenta de nuevo.',
+    );
   });
 
   test('clasifica 422 del contrato de recepción en español', () {

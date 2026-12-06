@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog_api.dart';
 import '../inventory/receipt_api.dart';
+import '../net/api_error.dart';
 import '../rfid/inventory_store.dart';
 import '../rfid/rfid_client.dart';
 import '../state/app_controller.dart';
@@ -838,7 +839,8 @@ class _ReceiptCard extends StatelessWidget {
         count > 0 &&
         !controller.hasPendingLookupEpcs &&
         !controller.hasFailedLookupEpcs &&
-        !controller.submittingReceipt;
+        !controller.submittingReceipt &&
+        controller.receiptOverlap == null;
 
     return Container(
       key: const Key('receipt-card'),
@@ -1040,7 +1042,22 @@ class _ReceiptCard extends StatelessWidget {
               style: const TextStyle(color: CubipColors.cyanSoft, fontSize: 12),
             ),
           ],
-          if (controller.receiptError != null) ...[
+          if (controller.receiptOverlap != null) ...[
+            const SizedBox(height: 8),
+            ReceiptOverlapPanel(
+              key: ValueKey(
+                controller.receiptOverlap!.overlaps
+                    .map((row) => row.movementId)
+                    .join(','),
+              ),
+              notice: controller.receiptOverlap!,
+              busy: controller.submittingReceipt,
+              validationMessage: controller.receiptError,
+              onConfirm: controller.confirmOverlap,
+              onDismiss: controller.dismissOverlap,
+            ),
+          ],
+          if (controller.receiptError != null && controller.receiptOverlap == null) ...[
             const SizedBox(height: 6),
             Text(
               controller.receiptError!,
@@ -1048,6 +1065,152 @@ class _ReceiptCard extends StatelessWidget {
               style: const TextStyle(color: Color(0xFFFF8A80), fontSize: 12),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+String formatOverlapWhen(DateTime? value) {
+  if (value == null) return 'Sin dato';
+  final local = value.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(local.day)}/${two(local.month)}/${local.year} ${two(local.hour)}:${two(local.minute)}';
+}
+
+/// Aviso de solape. Con permiso pide el motivo; sin permiso solo deja volver.
+class ReceiptOverlapPanel extends StatefulWidget {
+  const ReceiptOverlapPanel({
+    super.key,
+    required this.notice,
+    required this.busy,
+    required this.onConfirm,
+    required this.onDismiss,
+    this.validationMessage,
+  });
+
+  final ReceiptOverlapNotice notice;
+  final bool busy;
+  final String? validationMessage;
+  final Future<bool> Function(String reason) onConfirm;
+  final VoidCallback onDismiss;
+
+  @override
+  State<ReceiptOverlapPanel> createState() => _ReceiptOverlapPanelState();
+}
+
+class _ReceiptOverlapPanelState extends State<ReceiptOverlapPanel> {
+  final _reasonCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = [...widget.notice.overlaps]..sort((a, b) {
+        final ad = a.createdAt ?? DateTime.utc(1970);
+        final bd = b.createdAt ?? DateTime.utc(1970);
+        return bd.compareTo(ad);
+      });
+    final shown = sorted.take(5).toList(growable: false);
+    final extra = sorted.length - shown.length;
+    final allowed = widget.notice.canAcknowledge;
+    final length = _reasonCtrl.text.trim().runes.length;
+    final reasonOk =
+        length >= overlapReasonMinChars && length <= overlapReasonMaxChars;
+
+    return Container(
+      key: const Key('receipt-overlap-panel'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0x33E8B400),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: CubipColors.warning, width: 0.6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            rfidReceiptOverlapMessage,
+            key: const Key('receipt-overlap-message'),
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          ),
+          const SizedBox(height: 8),
+          for (final row in shown) ...[
+            Text(
+              '${row.movementNumber.isEmpty ? 'Sin número' : row.movementNumber}'
+              ' · ${row.quantity.isEmpty ? 'Sin dato' : row.quantity}'
+              ' · ${formatOverlapWhen(row.createdAt)}'
+              ' · ${row.performedByName.isEmpty ? 'Sin asignar' : row.performedByName}',
+              key: Key('overlap-row-${row.movementId}'),
+              style: const TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 4),
+          ],
+          if (extra > 0)
+            Text(
+              'y $extra más',
+              key: const Key('overlap-more'),
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          if (allowed) ...[
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('overlap-reason'),
+              controller: _reasonCtrl,
+              minLines: 2,
+              maxLines: 4,
+              decoration: InputDecoration(
+                labelText: 'Motivo',
+                helperText: '$length/$overlapReasonMaxChars',
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            if (length > 0 && !reasonOk)
+              Text(
+                rfidOverlapReasonInvalidMessage,
+                key: const Key('overlap-reason-hint'),
+                style: const TextStyle(color: Color(0xFFFF8A80), fontSize: 12),
+              ),
+            if (widget.validationMessage != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                widget.validationMessage!,
+                key: const Key('overlap-validation'),
+                style: const TextStyle(color: Color(0xFFFF8A80), fontSize: 12),
+              ),
+            ],
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                key: const Key('confirm-overlap'),
+                onPressed: reasonOk && !widget.busy
+                    ? () => widget.onConfirm(_reasonCtrl.text)
+                    : null,
+                child: const Text('Confirmar que es otra mercancía'),
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Llama a tu jefe de bodega',
+              key: Key('overlap-call-boss'),
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: const Key('dismiss-overlap'),
+              onPressed: widget.busy ? null : widget.onDismiss,
+              child: const Text('Volver'),
+            ),
+          ),
         ],
       ),
     );

@@ -13,6 +13,42 @@ const Duration defaultApiTimeout = Duration(seconds: 20);
 const String tenantGroupMismatchMessage =
     'Tu cuenta no está habilitada para esta empresa; contacta al administrador.';
 
+/// CA1: el producto ya entró por la web y no se duplica por RFID.
+const String rfidReceiptOverlapMessage =
+    'Este producto ya entró por la web en esta bodega. No se puede ingresar también por RFID.';
+
+const String rfidOverlapAckForbiddenMessage =
+    'No puedes confirmar que es otra mercancía. Llama a tu jefe de bodega.';
+
+const String rfidOverlapReasonRequiredMessage =
+    'Escribe un motivo de 10 a 500 caracteres para confirmar que es otra mercancía.';
+
+const String rfidOverlapReasonInvalidMessage =
+    'El motivo debe tener entre 10 y 500 caracteres.';
+
+const String rfidOverlapAckInvalidMessage =
+    'La lista de recepciones a confirmar no es válida.';
+
+const int overlapReasonMinChars = 10;
+const int overlapReasonMaxChars = 500;
+
+/// Recepción web que choca con el ingreso RFID. No guarda el identificador interno de quien la hizo.
+class WebReceiptOverlap {
+  const WebReceiptOverlap({
+    required this.movementId,
+    required this.movementNumber,
+    required this.quantity,
+    required this.createdAt,
+    required this.performedByName,
+  });
+
+  final String movementId;
+  final String movementNumber;
+  final String quantity;
+  final DateTime? createdAt;
+  final String performedByName;
+}
+
 /// Tipos de error normalizados de la API (US-CS-03 / PLAN-WMS-04 §3.5).
 enum ApiErrorKind {
   sessionExpired,
@@ -33,6 +69,8 @@ class ApiError implements Exception {
     this.code,
     this.action,
     this.conflictingEpcs = const [],
+    this.overlaps = const [],
+    this.canAcknowledge = false,
   });
 
   final ApiErrorKind kind;
@@ -41,6 +79,10 @@ class ApiError implements Exception {
   final String? code;
   final String? action;
   final List<String> conflictingEpcs;
+  final List<WebReceiptOverlap> overlaps;
+
+  /// Solo true si el 409 trae `can_acknowledge: true`. Si falta, queda en false.
+  final bool canAcknowledge;
 
   bool get isSessionExpired => kind == ApiErrorKind.sessionExpired;
   bool get isTenantMismatch => kind == ApiErrorKind.tenantMismatch;
@@ -111,15 +153,31 @@ class ApiError implements Exception {
     if (status == 403) {
       return ApiError(
         kind: ApiErrorKind.forbidden,
-        message: 'Tu rol no permite $action.',
+        message: code == 'RFID_OVERLAP_ACK_FORBIDDEN'
+            ? rfidOverlapAckForbiddenMessage
+            : 'Tu rol no permite $action.',
         statusCode: 403,
         code: code.isEmpty ? null : code,
         action: action,
       );
     }
 
+    if (status == 400) {
+      final overlapMessage = _overlapClientMessage(code);
+      if (overlapMessage != null) {
+        return ApiError(
+          kind: ApiErrorKind.rejected,
+          message: overlapMessage,
+          statusCode: 400,
+          code: code,
+          action: action,
+        );
+      }
+    }
+
     if (status == 409) {
       final epcs = _extractConflictingEpcs(response.body);
+      final isOverlap = code == 'RFID_RECEIPT_OVERLAP';
       return ApiError(
         kind: ApiErrorKind.conflict,
         message: _conflictMessage(code, epcs),
@@ -127,6 +185,8 @@ class ApiError implements Exception {
         code: code.isEmpty ? null : code,
         action: action,
         conflictingEpcs: epcs,
+        overlaps: isOverlap ? _extractOverlaps(response.body) : const [],
+        canAcknowledge: isOverlap && _extractCanAcknowledge(response.body),
       );
     }
 
@@ -218,9 +278,72 @@ class ApiError implements Exception {
         return 'Esta operación ya fue registrada con otros datos. Inicia un nuevo registro.';
       case 'INSUFFICIENT_STOCK':
         return 'No hay stock suficiente para completar la operación. Verifica el inventario e intenta de nuevo.';
+      case 'RFID_RECEIPT_OVERLAP':
+        return rfidReceiptOverlapMessage;
       default:
         return 'La operación entra en conflicto con el estado actual. Actualiza e intenta de nuevo.';
     }
+  }
+
+  static String? _overlapClientMessage(String code) {
+    switch (code) {
+      case 'RFID_OVERLAP_REASON_REQUIRED':
+        return rfidOverlapReasonRequiredMessage;
+      case 'RFID_OVERLAP_REASON_INVALID':
+        return rfidOverlapReasonInvalidMessage;
+      case 'RFID_OVERLAP_ACK_INVALID':
+        return rfidOverlapAckInvalidMessage;
+      default:
+        return null;
+    }
+  }
+
+  static bool _extractCanAcknowledge(String body) {
+    final decoded = _decodeObject(body);
+    return decoded != null && decoded['can_acknowledge'] == true;
+  }
+
+  static List<WebReceiptOverlap> _extractOverlaps(String body) {
+    final decoded = _decodeObject(body);
+    final raw = decoded?['overlaps'];
+    if (raw is! List) return const [];
+    final rows = <WebReceiptOverlap>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final quantity = item['quantity'];
+      final quantityText = quantity is num
+          ? (quantity == quantity.roundToDouble()
+              ? quantity.toInt().toString()
+              : quantity.toString())
+          : '$quantity'.trim();
+      final createdRaw = '${item['created_at'] ?? ''}'.trim();
+      rows.add(
+        WebReceiptOverlap(
+          movementId: '${item['movement_id'] ?? ''}'.trim(),
+          movementNumber: '${item['movement_number'] ?? ''}'.trim(),
+          quantity: quantityText.isEmpty || quantityText == 'null'
+              ? ''
+              : quantityText,
+          createdAt: DateTime.tryParse(createdRaw),
+          performedByName: '${item['performed_by_name'] ?? ''}'.trim(),
+        ),
+      );
+    }
+    return rows;
+  }
+
+  static Map<String, dynamic>? _decodeObject(String body) {
+    if (body.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry('$key', value));
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
   }
 
   static String _unprocessableMessage(String code) {

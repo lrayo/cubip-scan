@@ -103,6 +103,8 @@ abstract class InventoryReceiptRepository {
     String? idempotencyKey,
     String? readerCode,
     String? notes,
+    List<String>? overlapAck,
+    String? overlapReason,
   });
 
   /// Consulta EPCs en el servidor. Si la consulta falla (red, timeout, 4xx/5xx),
@@ -150,6 +152,8 @@ class FakeInventoryReceiptRepository implements InventoryReceiptRepository {
     String? idempotencyKey,
     String? readerCode,
     String? notes,
+    List<String>? overlapAck,
+    String? overlapReason,
   }) async {
     if (nextReceiptError != null) {
       final err = nextReceiptError!;
@@ -165,6 +169,8 @@ class FakeInventoryReceiptRepository implements InventoryReceiptRepository {
       'idempotency_key': idempotencyKey,
       'reader_code': ?readerCode,
       'notes': ?notes,
+      'overlap_ack': ?overlapAck,
+      'overlap_reason': ?overlapReason,
     });
     for (final raw in epcs) {
       final key = raw.trim().toUpperCase();
@@ -352,11 +358,14 @@ class HttpInventoryReceiptRepository implements InventoryReceiptRepository {
     String? idempotencyKey,
     String? readerCode,
     String? notes,
+    List<String>? overlapAck,
+    String? overlapReason,
   }) async {
     final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
         ? idempotencyKey.trim()
         : const Uuid().v4();
     final uri = Uri.parse('${_config.trimmedApiBase}$receiptsPath');
+    final trimmedReason = overlapReason?.trim();
     final body = <String, dynamic>{
       'warehouse_id': warehouseId,
       'location_id': targetLocationId,
@@ -366,6 +375,9 @@ class HttpInventoryReceiptRepository implements InventoryReceiptRepository {
       if (readerCode != null && readerCode.trim().isNotEmpty)
         'reader_code': readerCode.trim(),
       if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      'overlap_ack': ?overlapAck,
+      if (trimmedReason != null && trimmedReason.isNotEmpty)
+        'overlap_reason': trimmedReason,
     };
 
     final response = await _authorizedPost(

@@ -32,6 +32,19 @@ enum ReceiptCountMode { uniquePerTag, multiple }
 
 enum ScanScreenMode { readOnly, receive }
 
+/// Aviso de solape web/RFID. La operación sigue en memoria, con su clave, y no está en la cola.
+class ReceiptOverlapNotice {
+  const ReceiptOverlapNotice({
+    required this.pending,
+    required this.overlaps,
+    required this.canAcknowledge,
+  });
+
+  final PendingReceipt pending;
+  final List<WebReceiptOverlap> overlaps;
+  final bool canAcknowledge;
+}
+
 class AppController extends ChangeNotifier {
   AppController({
     RfidClient? platformClient,
@@ -132,6 +145,7 @@ class AppController extends ChangeNotifier {
   bool submittingReceipt = false;
   String? receiptMessage;
   String? receiptError;
+  ReceiptOverlapNotice? receiptOverlap;
   ReceiptCountMode receiptCountMode = ReceiptCountMode.uniquePerTag;
   ScanScreenMode scanMode = ScanScreenMode.receive;
   int? _manualReceiptQuantity;
@@ -648,7 +662,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<bool> registerScannedReceipt({int? quantityOverride}) async {
-    if (submittingReceipt) return false;
+    if (submittingReceipt || receiptOverlap != null) return false;
     final warehouse = selectedWarehouse;
     final location = selectedLocation;
     final product = selectedProduct;
@@ -745,6 +759,36 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Reenvía la misma operación. No envía el motivo si, ya recortado, no tiene de 10 a 500 caracteres.
+  Future<bool> confirmOverlap(String reason) async {
+    final notice = receiptOverlap;
+    if (notice == null || submittingReceipt || !notice.canAcknowledge) {
+      return false;
+    }
+    final trimmed = reason.trim();
+    final length = trimmed.runes.length;
+    if (length < overlapReasonMinChars || length > overlapReasonMaxChars) {
+      receiptError = rfidOverlapReasonInvalidMessage;
+      notifyListeners();
+      return false;
+    }
+    final ids = [
+      for (final row in notice.overlaps)
+        if (row.movementId.isNotEmpty) row.movementId,
+    ];
+    return _submitPendingReceipt(
+      notice.pending.withOverlap(overlapAck: ids, overlapReason: trimmed),
+    );
+  }
+
+  /// Cierra el aviso sin registrar. Las etiquetas leídas se quedan.
+  void dismissOverlap() {
+    if (receiptOverlap == null) return;
+    receiptOverlap = null;
+    receiptError = null;
+    notifyListeners();
+  }
+
   Future<bool> _submitPendingReceipt(
     PendingReceipt pending, {
     bool alreadyLocked = false,
@@ -798,6 +842,8 @@ class AppController extends ChangeNotifier {
         idempotencyKey: pending.idempotencyKey,
         readerCode: pending.readerCode,
         notes: pending.notes,
+        overlapAck: pending.overlapAck,
+        overlapReason: pending.overlapReason,
       );
       if (!demoMode) {
         await _pendingReceiptsStore.remove(pending.idempotencyKey);
@@ -818,6 +864,7 @@ class AppController extends ChangeNotifier {
         unregisteredEpcs.remove(norm);
         failedLookupEpcs.remove(norm);
       }
+      receiptOverlap = null;
       receiptMessage = result.replayed
           ? 'Ingreso confirmado (ya estaba registrado): ${pending.quantity} unid. de ${pending.productSku} en ${pending.locationCode}.'
           : 'Ingreso registrado: ${pending.quantity} unid. de ${pending.productSku} en ${pending.locationCode}. Ya visible en el 3D.';
@@ -827,6 +874,19 @@ class AppController extends ChangeNotifier {
       if (err.isTenantMismatch) {
         tenantMismatchError = err.message;
       }
+      if (err.code == 'RFID_RECEIPT_OVERLAP') {
+        if (!demoMode && pending.userId.isNotEmpty) {
+          await _pendingReceiptsStore.remove(pending.idempotencyKey);
+          await _loadPendingReceipts();
+        }
+        receiptOverlap = ReceiptOverlapNotice(
+          pending: pending.withoutOverlapAck(),
+          overlaps: err.overlaps,
+          canAcknowledge: err.canAcknowledge,
+        );
+        receiptError = null;
+        return false;
+      }
       if (!demoMode && pending.userId.isNotEmpty) {
         if (err.isRetryable) {
           await _pendingReceiptsStore.save(pending.withError(err.message));
@@ -834,6 +894,9 @@ class AppController extends ChangeNotifier {
           await _pendingReceiptsStore.remove(pending.idempotencyKey);
         }
         await _loadPendingReceipts();
+      }
+      if (err.isRetryable && pending.overlapAck != null) {
+        receiptOverlap = null;
       }
       receiptError = err.message;
       return false;
