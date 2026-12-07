@@ -4,6 +4,9 @@ import 'package:cubip_scan/models/tag_read.dart';
 import 'package:cubip_scan/rfid/demo_rfid_client.dart';
 import 'package:cubip_scan/rfid/rfid_client.dart';
 import 'package:cubip_scan/auth/auth_session.dart';
+import 'package:cubip_scan/inventory/pending_receipt.dart';
+import 'package:cubip_scan/net/api_error.dart';
+import 'package:cubip_scan/screens/inventory_screen.dart';
 import 'package:cubip_scan/screens/login_screen.dart';
 import 'package:cubip_scan/screens/warehouse_screen.dart';
 import 'package:cubip_scan/sink/fake_reads_sink.dart';
@@ -268,4 +271,73 @@ void main() {
     );
     await saveCopy('conectar_shell');
   });
+
+  testWidgets('aviso de solape con permiso', (tester) async {
+    await pumpScreen(
+      tester,
+      Scaffold(body: ReceiptOverlapPanel(
+        notice: _overlapNotice(canAcknowledge: true),
+        busy: false,
+        onConfirm: (_) async => false,
+        onDismiss: () {},
+      )),
+    );
+    await expectLater(
+      find.byType(ReceiptOverlapPanel),
+      matchesGoldenFile('goldens/solape_con_permiso.png'),
+    );
+    await saveCopy('solape_con_permiso');
+  });
+
+  testWidgets('aviso de solape sin permiso', (tester) async {
+    await pumpScreen(
+      tester,
+      Scaffold(body: ReceiptOverlapPanel(
+        notice: _overlapNotice(canAcknowledge: false),
+        busy: false,
+        onConfirm: (_) async => false,
+        onDismiss: () {},
+      )),
+    );
+    await expectLater(
+      find.byType(ReceiptOverlapPanel),
+      matchesGoldenFile('goldens/solape_sin_permiso.png'),
+    );
+    await saveCopy('solape_sin_permiso');
+  });
+}
+
+ReceiptOverlapNotice _overlapNotice({required bool canAcknowledge}) {
+  return ReceiptOverlapNotice(
+    pending: PendingReceipt(
+      idempotencyKey: 'k1',
+      userId: 'op-1',
+      warehouseId: 'wh-1',
+      locationId: 'loc-1',
+      locationCode: 'A01-01-01',
+      productId: 'prod-1',
+      productSku: 'CAJA-01',
+      productName: 'Caja',
+      quantity: 1,
+      epcs: const ['E280117000000001'],
+      createdAt: DateTime.utc(2026, 12, 5, 15),
+    ),
+    canAcknowledge: canAcknowledge,
+    overlaps: [
+      WebReceiptOverlap(
+        movementId: 'mov-1',
+        movementNumber: 'WEB-1842',
+        quantity: '12',
+        createdAt: DateTime.utc(2026, 12, 5, 15, 4),
+        performedByName: 'Ana Ruiz',
+      ),
+      WebReceiptOverlap(
+        movementId: 'mov-2',
+        movementNumber: 'WEB-1840',
+        quantity: '4',
+        createdAt: DateTime.utc(2026, 12, 5, 9, 12),
+        performedByName: '',
+      ),
+    ],
+  );
 }

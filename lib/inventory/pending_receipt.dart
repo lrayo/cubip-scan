@@ -18,9 +18,14 @@ class PendingReceipt {
     this.notes,
     required this.createdAt,
     this.lastError,
+    this.overlapAck,
+    this.overlapReason,
   });
 
   final String idempotencyKey;
+
+  /// `sub` de la sesión. La cola lo necesita para no mezclar ingresos de dos
+  /// personas en el mismo aparato. Deuda: sustituirlo por una clave que no sea el sub.
   final String userId;
   final String warehouseId;
   final String locationId;
@@ -34,6 +39,12 @@ class PendingReceipt {
   final String? notes;
   final DateTime createdAt;
   final String? lastError;
+
+  /// Ids del acuse. Solo viven en memoria: la cola no los escribe.
+  final List<String>? overlapAck;
+
+  /// Motivo del acuse. Solo vive en memoria mientras la pantalla está abierta.
+  final String? overlapReason;
 
   PendingReceipt withError(String? error) => PendingReceipt(
         idempotencyKey: idempotencyKey,
@@ -50,7 +61,35 @@ class PendingReceipt {
         notes: notes,
         createdAt: createdAt,
         lastError: error,
+        overlapAck: overlapAck,
+        overlapReason: overlapReason,
       );
+
+  PendingReceipt withOverlap({
+    List<String>? overlapAck,
+    String? overlapReason,
+  }) =>
+      PendingReceipt(
+        idempotencyKey: idempotencyKey,
+        userId: userId,
+        warehouseId: warehouseId,
+        locationId: locationId,
+        locationCode: locationCode,
+        productId: productId,
+        productSku: productSku,
+        productName: productName,
+        quantity: quantity,
+        epcs: epcs,
+        readerCode: readerCode,
+        notes: notes,
+        createdAt: createdAt,
+        lastError: lastError,
+        overlapAck: overlapAck,
+        overlapReason: overlapReason,
+      );
+
+  /// El aviso en memoria no conserva un acuse anterior: un 409 nuevo no se confirma solo.
+  PendingReceipt withoutOverlapAck() => withOverlap();
 
   Map<String, dynamic> toJson() => {
         'idempotency_key': idempotencyKey,

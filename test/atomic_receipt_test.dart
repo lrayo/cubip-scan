@@ -605,6 +605,8 @@ class _DiskCheckingReceiptRepo extends FakeInventoryReceiptRepository {
     String? idempotencyKey,
     String? readerCode,
     String? notes,
+    List<String>? overlapAck,
+    String? overlapReason,
   }) async {
     postedKeys.add(idempotencyKey);
     if (await file.exists()) {
@@ -624,6 +626,8 @@ class _DiskCheckingReceiptRepo extends FakeInventoryReceiptRepository {
       idempotencyKey: idempotencyKey,
       readerCode: readerCode,
       notes: notes,
+      overlapAck: overlapAck,
+      overlapReason: overlapReason,
     );
   }
 }
