@@ -1014,7 +1014,9 @@ class _ReceiptCard extends StatelessWidget {
                       children: [
                         OutlinedButton(
                           key: Key('retry-pending-${pending.idempotencyKey}'),
-                          onPressed: controller.submittingReceipt
+                          onPressed: controller.submittingReceipt ||
+                                  controller.receiptOverlap?.pending.idempotencyKey ==
+                                      pending.idempotencyKey
                               ? null
                               : () => controller.retryPendingReceipt(pending.idempotencyKey),
                           child: const Text('Reintentar'),

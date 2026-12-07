@@ -748,6 +748,7 @@ class AppController extends ChangeNotifier {
 
   Future<bool> retryPendingReceipt(String idempotencyKey) async {
     if (submittingReceipt) return false;
+    if (receiptOverlap?.pending.idempotencyKey == idempotencyKey) return false;
     final match = pendingReceipts.where((p) => p.idempotencyKey == idempotencyKey);
     if (match.isEmpty) return false;
     return _submitPendingReceipt(match.first);
@@ -809,7 +810,7 @@ class AppController extends ChangeNotifier {
     }
     if (!demoMode) {
       try {
-        await _pendingReceiptsStore.save(pending);
+        await _pendingReceiptsStore.save(pending.withoutOverlapAck());
         final saved = await _pendingReceiptsStore.listForUser(pending.userId);
         if (!saved.any((item) => item.idempotencyKey == pending.idempotencyKey)) {
           throw StateError('El ingreso pendiente no quedó guardado.');
@@ -889,14 +890,20 @@ class AppController extends ChangeNotifier {
       }
       if (!demoMode && pending.userId.isNotEmpty) {
         if (err.isRetryable) {
-          await _pendingReceiptsStore.save(pending.withError(err.message));
+          await _pendingReceiptsStore.save(
+            pending.withoutOverlapAck().withError(err.message),
+          );
         } else {
           await _pendingReceiptsStore.remove(pending.idempotencyKey);
         }
         await _loadPendingReceipts();
       }
-      if (err.isRetryable && pending.overlapAck != null) {
-        receiptOverlap = null;
+      if (err.isRetryable && pending.overlapReason != null) {
+        receiptOverlap = ReceiptOverlapNotice(
+          pending: pending.withoutOverlapAck(),
+          overlaps: receiptOverlap?.overlaps ?? const [],
+          canAcknowledge: receiptOverlap?.canAcknowledge ?? false,
+        );
       }
       receiptError = err.message;
       return false;

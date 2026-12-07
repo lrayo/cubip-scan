@@ -108,22 +108,21 @@ Future<AppController> _controller(_QueueRepo repo, {bool demo = false}) async {
 }
 
 void main() {
-  test('el JSON antiguo de un pendiente se lee y el acuse se conserva', () {
+  test('la cola no guarda el motivo ni los ids del solape', () {
     const raw = '''
-{"idempotency_key":"k1","user_id":"op-1","warehouse_id":"wh-1","location_id":"loc-1","location_code":"A01","product_id":"prod-1","product_sku":"CAJA","product_name":"Caja","quantity":1,"epcs":["E1"],"created_at":"2026-12-05T15:04:00Z"}
+{"idempotency_key":"k1","user_id":"op-1","warehouse_id":"wh-1","location_id":"loc-1","location_code":"A01","product_id":"prod-1","product_sku":"CAJA","product_name":"Caja","quantity":1,"epcs":["E1"],"created_at":"2026-12-05T15:04:00Z","overlap_ack":["mov-1"],"overlap_reason":"texto que no debe volver"}
 ''';
-    final old = PendingReceipt.fromJson(jsonDecode(raw) as Map);
-    expect(old.overlapAck, isNull);
-    expect(old.overlapReason, isNull);
-    expect(old.toJson().containsKey('overlap_ack'), isFalse);
-
-    final saved = PendingReceipt.fromJson(old.withOverlap(
+    final loaded = PendingReceipt.fromJson(jsonDecode(raw) as Map);
+    expect(loaded.idempotencyKey, 'k1');
+    expect(loaded.overlapAck, isNull);
+    expect(loaded.overlapReason, isNull);
+    final json = loaded.withOverlap(
       overlapAck: ['mov-1', 'mov-2'],
       overlapReason: 'es otra mercancía',
-    ).toJson());
-    expect(saved.idempotencyKey, 'k1');
-    expect(saved.overlapAck, ['mov-1', 'mov-2']);
-    expect(saved.overlapReason, 'es otra mercancía');
+    ).toJson();
+    expect(json.containsKey('overlap_ack'), isFalse);
+    expect(json.containsKey('overlap_reason'), isFalse);
+    expect(json['user_id'], 'op-1');
   });
 
   test('el cuerpo lleva el acuse solo cuando viene y no cambia la clave', () async {
@@ -258,7 +257,7 @@ void main() {
     expect(controller.store.entries.single.epc, 'E280117000000001');
   });
 
-  test('si la confirmación se cae, el pendiente guarda el acuse y la misma clave', () async {
+  test('si la confirmación se cae, la cola no guarda el motivo y la pantalla lo pide otra vez', () async {
     final repo = _QueueRepo([
       _overlapError(
         canAcknowledge: true,
@@ -272,15 +271,19 @@ void main() {
     await controller.registerScannedReceipt();
     final key = controller.receiptOverlap!.pending.idempotencyKey;
     expect(await controller.confirmOverlap('es otra caja distinta'), isFalse);
-    expect(controller.receiptOverlap, isNull);
+    expect(controller.receiptOverlap, isNotNull);
+    expect(controller.receiptOverlap!.pending.overlapReason, isNull);
     expect(controller.pendingReceipts, hasLength(1));
     expect(controller.pendingReceipts.single.idempotencyKey, key);
-    expect(controller.pendingReceipts.single.overlapAck, ['mov-1']);
-    expect(controller.pendingReceipts.single.overlapReason, 'es otra caja distinta');
+    expect(controller.pendingReceipts.single.overlapAck, isNull);
+    expect(controller.pendingReceipts.single.overlapReason, isNull);
+    expect(await controller.retryPendingReceipt(key), isFalse);
 
-    expect(await controller.retryPendingReceipt(key), isTrue);
+    expect(await controller.confirmOverlap('es otra caja distinta'), isTrue);
     expect(repo.recorded.single['idempotency_key'], key);
     expect(repo.recorded.single['overlap_ack'], ['mov-1']);
+    expect(repo.recorded.single['overlap_reason'], 'es otra caja distinta');
+    expect(controller.pendingReceipts, isEmpty);
   });
 
   test('en demo el aviso no llama a la red al volver', () async {

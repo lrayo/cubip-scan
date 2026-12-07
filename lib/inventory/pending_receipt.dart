@@ -23,6 +23,9 @@ class PendingReceipt {
   });
 
   final String idempotencyKey;
+
+  /// `sub` de la sesión. La cola lo necesita para no mezclar ingresos de dos
+  /// personas en el mismo aparato. Deuda: sustituirlo por una clave que no sea el sub.
   final String userId;
   final String warehouseId;
   final String locationId;
@@ -37,10 +40,10 @@ class PendingReceipt {
   final DateTime createdAt;
   final String? lastError;
 
-  /// Ids de las recepciones web confirmadas. Fuera del cuerpo si es null.
+  /// Ids del acuse. Solo viven en memoria: la cola no los escribe.
   final List<String>? overlapAck;
 
-  /// Motivo recortado del acuse. Fuera del cuerpo si es null.
+  /// Motivo del acuse. Solo vive en memoria mientras la pantalla está abierta.
   final String? overlapReason;
 
   PendingReceipt withError(String? error) => PendingReceipt(
@@ -103,8 +106,6 @@ class PendingReceipt {
         if (notes != null) 'notes': notes,
         'created_at': createdAt.toUtc().toIso8601String(),
         if (lastError != null) 'last_error': lastError,
-        if (overlapAck != null) 'overlap_ack': overlapAck,
-        if (overlapReason != null) 'overlap_reason': overlapReason,
       };
 
   factory PendingReceipt.fromJson(Map<Object?, Object?> json) {
@@ -127,10 +128,6 @@ class PendingReceipt {
       notes: json['notes'] as String?,
       createdAt: DateTime.tryParse('${json['created_at']}') ?? DateTime.now().toUtc(),
       lastError: json['last_error'] as String?,
-      overlapAck: json['overlap_ack'] is List
-          ? [for (final item in json['overlap_ack'] as List) '$item']
-          : null,
-      overlapReason: json['overlap_reason'] as String?,
     );
   }
 }
